@@ -66,3 +66,7 @@ SLR #89 now owns replayable RegionalLine geometry with per-step receiver history
 
 ## Demand-first runtime residency continuation
 SLR resident chess now uses lazy graph successors, logical node/edge capacity, exact-value retirement and explicit root/witness reopening, persistent chronology/count roots. DGF1/DGD1 wire and spatial/attack observer are unchanged. Search budget/residency refusal is not a renderer failure or game outcome; no synthetic terminal status. Existing exact board/metadata observer continues to publish admitted game transitions independent of unresolved search. Future native graphical overlay should expose search interval and stop reason separately from game metadata; account scene/texture, graph, shared history and transient acquisition bytes in one physical admission ledger. Independent finite graph and AVL models executed, no Rust/Agda or GPU receipt. Native graphical integration remains open.
+
+
+## Go geometry scheduler and tactical witness continuation
+SLR #89 now exposes integer nonperiodic heat influence as heuristic only, opt-in DAG ordering, and whole-board bounded first-capture proof replay (including all universal responses). Renderer should distinguish influence, acquired exact capture-within-horizon witness, unresolved and conservative pass-alive; no heuristic territory or unbounded death classification. No native Go frame/GPU producer yet, no FFT dispatch or native performance claim. Existing shared DAG and rule owner remain authoritative.
