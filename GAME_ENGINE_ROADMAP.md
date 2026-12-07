@@ -27,3 +27,16 @@ Branches: `research/dashi-game-kernel-20261208` in [SLR](https://github.com/chbo
 
 ## Go consumer (2026-12-08)
 Use SLR #89's Go module as sole rules/state producer. Renderer must support nonperiodic 2–19 board widths, black/white/empty, captured-stone delta and changed support, and distinguish exact liberties/area scoring from heuristic influence. Existing 8x8 mask is not a 19x19 ABI; extend via clipped/padded spatial cells with true board extent, never toroidal wrap. Same board/turn may have different legal moves due to superko: invalidate legal-move layer on history change even if geometry agrees. Reuse formal observer/pointwise reopening in Agda #1584. No renderer implementation or frame acceptance yet.
+
+## Native DGF1 consumer source now committed in SLR #89
+SLR owns the codec, ordered receiver and native ASCII/quadtree display view. No duplicate rule semantics added to RTX. The frame is a full snapshot correctness baseline; sparse display update does NOT imply sparse transport or sublinear end-to-end cost.
+
+DGF1 wire (LE):
+- magic 4 bytes; stream ID 16; seq u64; parent-present u8; parent u64 (zero if absent); dirty squares u64; metadata-dirty u8.
+- square payload 64 bytes, a1=0; 0 empty; 1..6 white PNBRQK; 7..12 black pnbrqk.
+- side u8 (0 white,1 black), white castling u8 and black castling u8 (0 none,1 king,2 queen,3 both), effective legal EP target index+1 u8 (0 none).
+- halfmove u32, fullmove u32, complete-history u8, claimed u8, outcome u8 (0 ongoing,1 white mate,2 black mate,3 stalemate,4 conservative dead material,5 fivefold,6 75-move,7 claimed).
+- history count u32 followed by that many 68-byte position keys (square payload + four rule coordinates). Header exactly 129 bytes; total 129+68*n, 1<=n<=16384.
+- Initial seq 0, no parent, all square bits set, metadata dirty. Later frames must match stream, immediate parent and next seq. Receiver recomputes exact square differences and metadata equality; invalid/stale frames rejected without replacing retained view. Metadata-only draw claims update status without redrawing squares. Unique stream identifier required; not authenticated.
+
+Native reference consumer: `cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- view-frames < /tmp/game.dgf` (run from SLR checkout). Source-written producer, decoder and dense/incremental comparator. Independently executed 4,096 mask and 4,160 spatial-refresh cases in finite Python model, not native execution. No native graphical renderer, GPU or performance receipt yet. Next: compile, frame interoperability, actual native texture/scene upload, observer-dependent nonlocal overlay invalidation and measured total cost including decoding/full snapshot traffic.
