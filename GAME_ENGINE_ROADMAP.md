@@ -23,3 +23,7 @@ Chess, Sudoku, Go and rendering can share scheduling and observation transport, 
 7. Stockfish reference, game strength and independent controls (open).
 
 Branches: `research/dashi-game-kernel-20261208` in [SLR](https://github.com/chboishabba/slr/tree/research/dashi-game-kernel-20261208) and [dashi_agda](https://github.com/chboishabba/dashi_agda/tree/research/dashi-game-kernel-20261208). No GPU run, performance claim or kernel certification from this document.
+
+
+## Go consumer (2026-12-08)
+Use SLR #89's Go module as sole rules/state producer. Renderer must support nonperiodic 2–19 board widths, black/white/empty, captured-stone delta and changed support, and distinguish exact liberties/area scoring from heuristic influence. Existing 8x8 mask is not a 19x19 ABI; extend via clipped/padded spatial cells with true board extent, never toroidal wrap. Same board/turn may have different legal moves due to superko: invalidate legal-move layer on history change even if geometry agrees. Reuse formal observer/pointwise reopening in Agda #1584. No renderer implementation or frame acceptance yet.
