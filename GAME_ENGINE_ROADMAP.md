@@ -59,3 +59,7 @@ Local model verification: 4,096 board transitions / 262,144 ray comparisons with
 
 ## Go bounded residency and regional admission
 Go native producer now retains exact compressed history trie roots and one-placement regional geometry certificates. Reuse capture overlays only with matching signed dependencies; global legal-action overlays still require current mover, terminal and receiving whole-board history admission. DAG optional logical node/edge caps may refuse expansion; an unresolved interval is not a dead region. Root compaction preserves reachable bounds but loses detached search roots. No byte/GPU budget, Go frame implementation or actual renderer acceptance yet.
+
+
+## Go regional trajectory continuation
+SLR #89 now owns replayable RegionalLine geometry with per-step receiver history admission, hot-path bounded shared regional cache, and lazy search DAG payload accounting. Renderer may reuse per-step patches only with admitted predecessor, exact signed dependencies and global metadata checks; a recorded line is not a solved tactical branch family. Accounted payload excludes temporary allocations and allocator overhead; no hard byte/GPU limit claimed. Go oriented frame producer and native renderer/protocol remain open.
