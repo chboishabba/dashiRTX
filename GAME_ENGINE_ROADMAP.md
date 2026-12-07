@@ -44,3 +44,7 @@ Native reference consumer: `cargo run --release --manifest-path crates/sl-game-k
 
 ## Go retained geometry continuation
 SLR #89 now has canonical D4 value keys with simultaneous history transform, exact-value shared memo and group cache invalidation by support+rim intersection with placement/capture dirty set. Renderer must distinguish oriented frame identity from canonical value identity; do not display memoized canonical orientation as original placement. A two-singleton-eye certificate is conditional and recheckable, not ownership; retain geometry only on admitted exact dependencies, retain legal-move layer only on history-aware identity. Full Go frame producer, regional solver, rendering and GPU acceptance remain open.
+
+
+## Go regional fixed-point continuation
+SLR #89 supplies oriented persistent DAG, incremental simultaneous history orbit keys, indexed group lookup, and conservative Benson-style initially empty-region pass-alive certificates. Visualize distinct vital regions (not point counts), original orientation, certificate-vs-heuristic layers, and unresolved omitted groups; never label omitted groups dead. Go frame ABI, regional dependency transport, actual rendering and GPU acceptance remain open. Native CLI exposes matched search comparator but no performance result yet.
