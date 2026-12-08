@@ -252,7 +252,7 @@ pub struct JointWork {
 #[derive(Debug)]
 pub struct JointReceipt {
     pub patches:Vec<ReceiverPatch>,pub work:JointWork,
-    pub source_generation:u64,pub tolerance_met:bool,
+    pub source_generation:u64,pub geometry_generation:u64,pub tolerance_met:bool,
 }
 #[derive(Clone,Copy)]
 struct ReceiverNode {
@@ -279,7 +279,7 @@ impl Region {
     pub fn acquire_joint(&self,texture:&SourceTexture,tolerance:i128,max_pairs:usize)
         ->Result<JointReceipt,&'static str>{
         let (cut,work)=self.build_joint(texture,tolerance,max_pairs)?;
-        Ok(cut.publish(tolerance,texture.generation(),work))
+        Ok(cut.publish(tolerance,texture.generation(),0,work))
     }
     fn build_joint(&self,texture:&SourceTexture,tolerance:i128,max_pairs:usize)
         ->Result<(JointCut,JointWork),&'static str>{
@@ -290,15 +290,17 @@ impl Region {
         let step=extent.map(|v|v/side as i64);
         let root_count=side as i128*side as i128;
         let mut nodes=vec![ReceiverNode{rect:self.receiver,local:zero_rgb(),children:None}];
-        let mut pending=vec![(0usize,SourceCell{x:0,y:0,side})];
+        let mut support=vec![PairSupport{receiver:self.receiver,source:self.source,first:0,children:0,pair:0}];
+        let mut pending=vec![(0usize,SourceCell{x:0,y:0,side},0usize)];
         let mut cache=BTreeMap::<SourceCell,[u128;3]>::new();
         let mut w=JointWork::default();
         let mut pairs=Vec::new();
-        while let Some((id,c))=pending.pop(){
+        while let Some((id,c,task))=pending.pop(){
             w.pair_tests+=1;
             let p=nodes[id].rect;
             let s=Rect{lo:[self.source.lo[0]+c.x as i64*step[0],self.source.lo[1]+c.y as i64*step[1]],
                 hi:[self.source.lo[0]+(c.x+c.side) as i64*step[0],self.source.lo[1]+(c.y+c.side) as i64*step[1]]};
+            support[task].receiver=p;support[task].source=s;
             let bound=self.cell_at(p,s,&mut w.blocker_tests);
             let count=c.side as i128*c.side as i128;
             let rgb=if bound.hi==0{zero_rgb()}else{
@@ -328,29 +330,36 @@ impl Region {
                         for rect in rec.expect("splittable receiver"){nodes.push(ReceiverNode{rect,local:zero_rgb(),children:None});}
                         nodes[id].children=Some(k);k
                     };
-                    pending.push((kids[1],c));pending.push((kids[0],c));w.receiver_splits+=1;
+                    let first=support.len();let seed=support[task];
+                    support[task].first=first;support[task].children=2;
+                    support.extend([seed;2]);
+                    pending.push((kids[1],c,first+1));pending.push((kids[0],c,first));w.receiver_splits+=1;
                     continue
                 }
                 if can_src&&free>=9{
                     let t=c.side/3;
+                    let first=support.len();let seed=support[task];
+                    support[task].first=first;support[task].children=9;
+                    support.extend([seed;9]);
                     for j in (0..3).rev(){for i in (0..3).rev(){
-                        pending.push((id,SourceCell{x:c.x+i*t,y:c.y+j*t,side:t}));
+                        pending.push((id,SourceCell{x:c.x+i*t,y:c.y+j*t,side:t},first+(j*3+i) as usize));
                     }}
                     w.source_splits+=1;continue
                 }
                 if can_rec||can_src{w.budget_stops+=1}else{w.irreducible_pairs+=1}
             }
             nodes[id].local=add_rgb(nodes[id].local,rgb);w.retained_pairs+=1;
+            support[task].pair=pairs.len();
             pairs.push(RetainedPair{receiver:id,cell:c,source:s,kernel:bound,rgb});
         }
         // Accumulate all ancestor contributions once, producing a disjoint
         // receiver cover; no dense image is needed to publish this receipt.
         w.receiver_nodes=nodes.len();
-        Ok((JointCut{nodes,pairs,cache},w))
+        Ok((JointCut{nodes,pairs,cache,support},w))
     }
 }
 impl JointCut{
-    fn publish(&self,tolerance:i128,generation:u64,w:JointWork)->JointReceipt{
+    fn publish(&self,tolerance:i128,generation:u64,geometry_generation:u64,w:JointWork)->JointReceipt{
         let mut todo=vec![(0usize,zero_rgb())];
         let mut patches=Vec::new();let mut admitted=true;
         while let Some((id,parent))=todo.pop(){
@@ -361,7 +370,7 @@ impl JointCut{
                 patches.push(ReceiverPatch{receiver:v.rect,rgb,tolerance_met:ok});
             }
         }
-        JointReceipt{patches,work:w,source_generation:generation,tolerance_met:admitted}
+        JointReceipt{patches,work:w,source_generation:generation,geometry_generation,tolerance_met:admitted}
     }
 }
 #[cfg(test)]
@@ -405,8 +414,12 @@ mod joint_tests{
 // make its previous tolerance inadmissible. Rebuild/refine is explicit.
 #[derive(Clone,Copy)]
 struct RetainedPair{receiver:usize,cell:SourceCell,source:Rect,kernel:Bound,rgb:[Bound;3]}
+// Acquisition task tree: parent support encloses every descendant. No
+// separate spatial index build or per-blocker link materialization.
+#[derive(Clone,Copy)]
+struct PairSupport{receiver:Rect,source:Rect,first:usize,children:usize,pair:usize}
 struct JointCut{
-    nodes:Vec<ReceiverNode>,pairs:Vec<RetainedPair>,cache:BTreeMap<SourceCell,[u128;3]>,
+    nodes:Vec<ReceiverNode>,pairs:Vec<RetainedPair>,cache:BTreeMap<SourceCell,[u128;3]>,support:Vec<PairSupport>,
 }
 fn weighted_rgb(kernel:Bound,mass:[u128;3],cell:SourceCell)->[Bound;3]{
     let n=cell.side as i128*cell.side as i128;
@@ -429,7 +442,8 @@ fn intersects_footprint(p:Rect,s:Rect,gap:i64,b:Blocker)->bool{
 pub struct ResidentWork{
     pub source_node_visits:usize,pub source_reads:usize,pub new_source_nodes:usize,
     pub incidence_lookups:usize,pub affected_pairs:usize,pub replaced_pairs:usize,
-    pub footprint_tests:usize,pub blocker_tests:usize,pub blocker_records:usize,
+    pub footprint_tests:usize,pub support_nodes:usize,pub pruned_subtrees:usize,
+    pub blocker_tests:usize,pub blocker_records:usize,
 }
 pub struct JointResident{
     region:Region,texture:SourceTexture,cut:JointCut,tolerance:i128,
@@ -450,7 +464,7 @@ impl JointResident{
     /// from sparse edits. No pixel materialization required.
     pub fn publish(&self)->JointReceipt{
         let w=JointWork{receiver_nodes:self.cut.nodes.len(),retained_pairs:self.cut.pairs.len(),..JointWork::default()};
-        self.cut.publish(self.tolerance,self.texture.generation(),w)
+        self.cut.publish(self.tolerance,self.texture.generation(),self.geometry_generation,w)
     }
     fn replace_pair(&mut self,id:usize,kernel:Bound,rgb:[Bound;3]){
         let p=&mut self.cut.pairs[id];let n=&mut self.cut.nodes[p.receiver];
@@ -493,9 +507,10 @@ impl JointResident{
         for (id,k,rgb) in pair_updates{self.replace_pair(id,k,rgb);}
         Ok(w)
     }
-    /// Replace/delete a blocker by current slot; append at len. Full
-    /// terminal footprint scan is charged. Only old OR new intersections
-    /// need kernel reacquisition. All changes staged before publication.
+    /// Replace/delete a blocker by current slot; append at len. Walk the
+    /// original acquisition support tree, pruning disjoint subtrees.
+    /// Only old OR new intersections need kernel reacquisition.
+    /// All changes staged before publication.
     pub fn edit_blocker(&mut self,slot:usize,new:Option<Blocker>)->Result<ResidentWork,&'static str>{
         let n=self.region.blockers.len();
         if slot>n||(slot==n&&new.is_none()){return Err("blocker slot")}
@@ -512,14 +527,18 @@ impl JointResident{
         let generation=self.geometry_generation.checked_add(1).ok_or("geometry generation")?;
         let mut w=ResidentWork{blocker_records:n+region.blockers.len(),..ResidentWork::default()};
         let mut cache=BTreeMap::new();let mut updates=Vec::new();
-        for (id,p) in self.cut.pairs.iter().enumerate(){
-            let rec=self.cut.nodes[p.receiver].rect;
+        let mut pending=vec![0usize];
+        while let Some(task)=pending.pop(){
+            let v=self.cut.support[task];w.support_nodes+=1;
             let mut affected=false;
             for b in [old,new].into_iter().flatten(){
                 w.footprint_tests+=1;
-                affected|=intersects_footprint(rec,p.source,region.gap,b);
+                affected|=intersects_footprint(v.receiver,v.source,region.gap,b);
             }
-            if !affected{continue}
+            if !affected{w.pruned_subtrees+=1;continue}
+            if v.children>0{pending.extend(v.first..v.first+v.children);continue}
+            let id=v.pair;let p=&self.cut.pairs[id];
+            let rec=self.cut.nodes[p.receiver].rect;
             w.affected_pairs+=1;
             let k=region.cell_at(rec,p.source,&mut w.blocker_tests);
             if k==p.kernel{continue}
