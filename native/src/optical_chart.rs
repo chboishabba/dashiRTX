@@ -146,6 +146,13 @@ pub struct TileWork{pub affine_tests:u64,pub candidate_rectangles:u64,pub termin
 /// optional common exact emitter texel. No global coverage claim.
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub enum TileAdmission{Rejected,Mixed,Visible{constant:Option<Hit>}}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct ChartPatch{pub tile:Tile,pub hit:Option<Hit>}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct AcquisitionWork{
+    pub tile:TileWork,pub tiles:u64,pub terminal_queries:u64,
+    pub terminal_aperture_tests:u64,pub terminal_blocker_tests:u64,
+}
 impl Chart{
     /// The entire finite tile is admitted by affine halfplanes, NOT by
     /// testing the composite predicate on four sampled pixels. Each
@@ -178,16 +185,61 @@ impl Chart{
         // fractional texture coordinate is a convex combination of its
         // corner values with denominator-weighted barycentric weights.
         // A common half-open texel at all corners therefore covers all rays.
+        let constant=self.constant_texel(tile,&mut w);
+        Ok((TileAdmission::Visible{constant},w))
+    }
+    fn constant_texel(&self,tile:Tile,w:&mut TileWork)->Option<Hit>{
         let mut constant=None;
         for d in tile.corners(){
             w.terminal_corner_tests+=1;
             let r=Ray{origin:tile.origin,direction:d};
             let t=intersect(r,self.legs.last().unwrap().target).expect("admitted terminal");
             let h=emitter_hit(self.final_map.inverse_ray(r),self.emitter,t,self.num,self.den);
-            if let Some(ref p)=constant{if p!=&h{return Ok((TileAdmission::Visible{constant:None},w));}}
+            if let Some(ref p)=constant{if p!=&h{return None;}}
             else{constant=Some(h);}
         }
-        Ok((TileAdmission::Visible{constant},w))
+        constant
+    }
+    /// Acquire an exact partition of the selected word's observer domain.
+    /// Once visibility holds for a tile, descendants need only texture
+    /// coordinates, never repeat aperture or blocker checks.
+    pub fn acquire_tile(&self,tile:Tile)->Result<(Vec<ChartPatch>,AcquisitionWork),&'static str>{
+        if !tile.valid()||!self.domain.contains(tile.origin){return Err("invalid tile domain");}
+        if tile.x1-tile.x0>=4096||tile.y1-tile.y0>=4096{return Err("tile extent");}
+        let mut out=Vec::new();let mut w=AcquisitionWork::default();
+        self.acquire(tile,false,&mut out,&mut w)?;Ok((out,w))
+    }
+    fn acquire(&self,tile:Tile,known:bool,out:&mut Vec<ChartPatch>,w:&mut AcquisitionWork)->Result<(),&'static str>{
+        let a=if known{
+            TileAdmission::Visible{constant:self.constant_texel(tile,&mut w.tile)}
+        }else{
+            let(a,c)=self.classify_tile(tile)?;
+            w.tile.affine_tests+=c.affine_tests;w.tile.candidate_rectangles+=c.candidate_rectangles;
+            w.tile.terminal_corner_tests+=c.terminal_corner_tests;a
+        };
+        w.tiles+=1;
+        let visible=match a{
+            TileAdmission::Rejected=>{out.push(ChartPatch{tile,hit:None});return Ok(());}
+            TileAdmission::Visible{constant:Some(h)}=>{out.push(ChartPatch{tile,hit:Some(h)});return Ok(());}
+            TileAdmission::Visible{constant:None}=>true,
+            TileAdmission::Mixed=>false,
+        };
+        if tile.x0==tile.x1&&tile.y0==tile.y1{
+            w.terminal_queries+=1;
+            let (hit,q)=self.query(Ray{origin:tile.origin,direction:[tile.x0,tile.y0,tile.focal]})?;
+            w.terminal_aperture_tests+=q.aperture_tests;w.terminal_blocker_tests+=q.blocker_tests;
+            out.push(ChartPatch{tile,hit});return Ok(());
+        }
+        // Split the longer axis, retaining a disjoint inclusive partition.
+        if tile.x1-tile.x0>=tile.y1-tile.y0{
+            let mid=tile.x0+(tile.x1-tile.x0)/2;
+            self.acquire(Tile{x1:mid,..tile},visible,out,w)?;
+            self.acquire(Tile{x0:mid+1,..tile},visible,out,w)?;
+        }else{
+            let mid=tile.y0+(tile.y1-tile.y0)/2;
+            self.acquire(Tile{y1:mid,..tile},visible,out,w)?;
+            self.acquire(Tile{y0:mid+1,..tile},visible,out,w)?;
+        }Ok(())
     }
     /// Camera domain is a closed AABB. Any admitted unfolded ray to the
     /// virtual emitter lies in the convex hull of domain and virtual emitter,
@@ -312,6 +364,21 @@ mod tests{
             }}
         }}}
         assert!(admitted>0);
+    }
+    #[test]fn acquired_partition_replays_word_exactly(){
+        let scene=[
+            s(1,1,[-10,4,0],[10,4,20],Material::Mirror([255;3])),
+            s(2,0,[4,-10,0],[4,10,20],Material::Mirror([255;3])),
+            s(3,2,[1,-1,10],[3,1,10],Material::Emitter)];
+        let(c,_)=Chart::compile(&scene,&[1,2],3,Box3{lo:[0;3],hi:[0;3]}).unwrap();
+        let t=Tile{origin:[0;3],x0:-120,x1:120,y0:-120,y1:120,focal:100};
+        let(p,w)=c.acquire_tile(t).unwrap();
+        let mut seen=std::collections::BTreeSet::new();
+        for a in p{for x in a.tile.x0..=a.tile.x1{for y in a.tile.y0..=a.tile.y1{
+            assert!(seen.insert((x,y)));
+            assert_eq!(a.hit,c.query(Ray{origin:t.origin,direction:[x,y,t.focal]}).unwrap().0);
+        }}}
+        assert_eq!(seen.len(),241*241);assert!(w.tiles<seen.len() as u64);
     }
     #[test]fn actual_double_reflection_and_dynamic_blocker(){
         let mut scene=vec![
