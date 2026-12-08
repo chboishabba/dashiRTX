@@ -241,6 +241,13 @@ mod tests{
                     (Ok(r),Ok((b,dirty)))=>{
                         assert_eq!(r.changed_points(),dirty);assert!(b.matches_native(&a));
                         if let Move::Place(p)=m{
+                            let witness=s.attack_witness(&a,&r).expect("actual receipt witness");
+                            assert!(witness.verify());
+                            assert_eq!(witness.changed_points(),dirty);
+                            let mut bad=witness.clone();bad.liberty=p;assert!(!bad.verify());
+                            if !witness.removed.is_empty(){
+                                let mut bad=witness.clone();bad.removed.pop();assert!(!bad.verify());
+                            }
                             for &q in dirty.iter().filter(|&&q|q!=p){
                                 let (chain,liberties)=d.group_at(q).unwrap();
                                 assert_eq!(liberties,vec![p]);
