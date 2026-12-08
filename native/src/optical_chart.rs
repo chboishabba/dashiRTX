@@ -409,3 +409,108 @@ mod tests{
         }}}}
     }
 }
+
+
+// Directly addressed source summaries for the existing optical chart.
+// Uniform sensor-direction box filter, fully admitted fixed mirror word,
+// terminal plane perpendicular to the camera z-axis, texel-aligned footprint.
+// Not the existing point-ray observer; not general lens/BRDF integration.
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
+pub struct SourceCell {pub x:u32,pub y:u32,pub side:u32}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct SourceBox {
+    pub emitter:u32,pub lo:[u32;2],pub hi:[u32;2],
+    depth:u8,num:[u128;3],den:u128,
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Filtered {
+    pub numerator:[u128;3],pub denominator:u128,
+    pub summaries:usize,pub node_tests:usize,
+}
+impl Chart {
+    /// Directions are continuous footprint boundaries in this method,
+    /// not inclusive pixel-centre indices. Caller supplies the actual
+    /// observer box (e.g. scaled integer edges and focal length).
+    /// Refuse mixed visibility, oblique terminal planes, and fractional
+    /// texel boundaries rather than silently changing the requested filter.
+    pub fn pull_source_box(&self,tile:Tile,depth:u8)->Result<(SourceBox,TileWork),&'static str>{
+        if depth>12||tile.x0>=tile.x1||tile.y0>=tile.y1||self.emitter.axis!=2{
+            return Err("unsupported source footprint")
+        }
+        let (admission,w)=self.classify_tile(tile)?;
+        if !matches!(admission,TileAdmission::Visible{..}){return Err("unadmitted word")}
+        let side=3u32.pow(depth as u32);
+        let mut lo=[side;2];let mut hi=[0;2];
+        for d in tile.corners(){
+            let ray=Ray{origin:tile.origin,direction:d};
+            let t=intersect(ray,self.legs.last().unwrap().target).ok_or("terminal hit")?;
+            let p=self.final_map.inverse_ray(ray);
+            for i in 0..2{
+                let n=((p.origin[i]-self.emitter.bounds.lo[i]) as i128*t.d
+                    +p.direction[i] as i128*t.n)*side as i128;
+                let den=(self.emitter.bounds.hi[i]-self.emitter.bounds.lo[i]) as i128*t.d;
+                if n<0||n>den*side as i128||n%den!=0{return Err("unaligned source footprint")}
+                let v=(n/den) as u32;lo[i]=lo[i].min(v);hi[i]=hi[i].max(v);
+            }
+        }
+        if (0..2).any(|i|lo[i]>=hi[i]){return Err("empty footprint")}
+        Ok((SourceBox{emitter:self.emitter.id,lo,hi,depth,num:self.num,den:self.den},w))
+    }
+}
+impl SourceBox {
+    /// Read a source-owned exact RGB sum for a radix-3 cell by its address.
+    /// The source must bind sums to the same emitter/version/texture and
+    /// define each parent sum as the sum of its nine disjoint children.
+    /// This consumer checks numerical range, not source provenance.
+    /// It never asks for descendants of a fully contained cell.
+    /// Budget exhaustion refuses, never substitutes a partial mean.
+    pub fn filter(&self,budget:usize,mut read:impl FnMut(u32,SourceCell)->Result<[u128;3],&'static str>)
+        ->Result<Filtered,&'static str>{
+        if budget==0{return Err("source budget")}
+        let side=3u32.pow(self.depth as u32);
+        if (0..2).any(|i|self.lo[i]>=self.hi[i]||self.hi[i]>side){return Err("source box")}
+        let mut stack=vec![SourceCell{x:0,y:0,side}];
+        let mut sum=[0u128;3];let mut reads=0;let mut tests=0;
+        while let Some(c)=stack.pop(){
+            if tests==budget{return Err("source budget")}
+            tests+=1;
+            let a=[c.x,c.y];let b=[c.x+c.side,c.y+c.side];
+            if (0..2).any(|i|b[i]<=self.lo[i]||a[i]>=self.hi[i]){continue}
+            if (0..2).all(|i|a[i]>=self.lo[i]&&b[i]<=self.hi[i]){
+                let v=read(self.emitter,c)?;
+                let cap=255*c.side as u128*c.side as u128;
+                if v.iter().any(|&x|x>cap){return Err("source sum range")}
+                for i in 0..3{sum[i]=sum[i].checked_add(v[i]).ok_or("source sum overflow")?;}
+                reads+=1;continue
+            }
+            if c.side==1{return Err("unaligned leaf")}
+            let s=c.side/3;
+            for j in 0..3{for i in 0..3{stack.push(SourceCell{x:c.x+i*s,y:c.y+j*s,side:s});}}
+        }
+        let area=(self.hi[0]-self.lo[0]) as u128*(self.hi[1]-self.lo[1]) as u128;
+        let mut numerator=[0;3];
+        for i in 0..3{numerator[i]=sum[i].checked_mul(self.num[i]).ok_or("filter range")?;}
+        Ok(Filtered{numerator,denominator:area.checked_mul(self.den).ok_or("filter range")?,summaries:reads,node_tests:tests})
+    }
+}
+#[cfg(test)]
+mod footprint_tests {
+    use super::*;
+    #[test] fn admitted_mirror_word_pulls_coarse_source_without_leaf_reads(){
+        let mirror=Surface{id:1,axis:2,bounds:Box3{lo:[0,0,3],hi:[3,3,3]},material:Material::Mirror([255;3])};
+        let emitter=Surface{id:2,axis:2,bounds:Box3{lo:[0,0,-3],hi:[9,9,-3]},material:Material::Emitter};
+        let (c,_)=Chart::compile(&[mirror,emitter],&[1],2,Box3{lo:[0;3],hi:[0;3]}).unwrap();
+        let tile=Tile{origin:[0;3],x0:0,x1:9,y0:0,y1:9,focal:9};
+        let (b,_)=c.pull_source_box(tile,8).unwrap();
+        assert_eq!(b.lo,[0,0]);assert_eq!(b.hi,[6561,6561]);
+        let v=b.filter(1,|id,cell|{
+            assert_eq!(id,2);assert_eq!(cell,SourceCell{x:0,y:0,side:6561});
+            let a=cell.side as u128*cell.side as u128;Ok([a*10,a*20,a*30])
+        }).unwrap();
+        assert_eq!(v.summaries,1);assert_eq!(v.node_tests,1);
+        assert_eq!(v.numerator.map(|x|x/v.denominator),[10,20,30]);
+        let (sub,_)=c.pull_source_box(Tile{x1:3,y1:3,..tile},8).unwrap();
+        let v=sub.filter(10,|_,cell|{assert_eq!(cell.side,2187);let a=cell.side as u128*cell.side as u128;Ok([a;3])}).unwrap();
+        assert_eq!(v.summaries,1);assert_eq!(v.numerator.map(|x|x/v.denominator),[1;3]);
+    }
+}
