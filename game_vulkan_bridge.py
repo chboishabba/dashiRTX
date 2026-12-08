@@ -1,7 +1,7 @@
 """Explicit device acceptance of native SLR DGR1 raster fixtures.
 
 No rule, search, attack, or raster geometry in Python. This is transport
-glue for the original dashiCORE ResidentStream, pinned to the queue/fence
+glue for the original dashiCORE ResidentStream, pinned to the aligned-admission and queue/fence
 quarantine owner. Invoke only under separately admitted device supervision.
 """
 import argparse
@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-CORE = "2fce981d1a8f872a94d898d766fd5b7e1d2663a0"
+CORE = "b8ac431acfd03acf837a0e6aac3a1da738ba9364"
 WORDS = 258
 PIXELS = 16384
 
