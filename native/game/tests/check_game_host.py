@@ -6,7 +6,7 @@ import os, sys, pathlib, json, shutil
 from host_guard import run_bounded
 root=pathlib.Path(__file__).resolve().parents[1]
 manifest=root/"Cargo.toml"
-donor=root.parent/"sl-sudoku"/"Cargo.toml"
+donor=root.parent/"sudoku"/"Cargo.toml"
 runtime_as=int(os.environ.get("DASHI_GAME_HOST_AS_BYTES",2*1024**3))
 build_as=int(os.environ.get("DASHI_GAME_BUILD_AS_BYTES",8*1024**3))
 if os.environ.get("CARGO_TARGET_DIR"):
@@ -28,7 +28,7 @@ run("host-guard-controls",[sys.executable,root/"tests/host_guard.py"])
 run("sudoku-owner-tests",["cargo","test","--offline","--manifest-path",donor])
 run("game-tests",["cargo","test","--offline","--manifest-path",manifest])
 run("release",["cargo","build","--offline","--release","--manifest-path",manifest])
-bin=root/"target/release/sl-game-kernel"
+bin=root/"target/release/dashi-game-kernel"
 assert b"197281" in run("perft-start-4",[bin,"perft","4"])
 sol="".join(str((i//9*3+i//27+i%9)%9+1) for i in range(81))
 assert b"sudoku_status=Unique" in run("sudoku-unique",[bin,"sudoku",sol,"10000"])

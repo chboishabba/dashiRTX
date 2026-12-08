@@ -1,5 +1,5 @@
 [package]
-name = "sl-game-kernel"
+name = "dashi-game-kernel"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.78"
@@ -14,4 +14,4 @@ allocation-telemetry = []
 [dependencies]
 chess = "=3.2.0"
 
-sl-sudoku = { path = "../sl-sudoku" }
+dashi-sudoku = { path = "../sudoku" }

@@ -1,7 +1,7 @@
 //! Local P0 acceptance / comparison runner. No CI and no unverified speed
 //! promotion. Times include allocation, clue admission and witness checks;
 //! proof encoding, decoding and replay are reported separately.
-use sl_sudoku::{solve,solve_hall,solve_joint,solve_separator,solve_spectral,
+use dashi_sudoku::{solve,solve_hall,solve_joint,solve_separator,solve_spectral,
     solve_projected,solve_conditioned,solve_certified,solve_certified_banded,
     verify,verify_proof,solve_transfer,verify_transfer_support,TransferSession,character_count,solve_regional,RegionalSession,Status,certified::Proof};
 use std::{env,fs,time::Instant};

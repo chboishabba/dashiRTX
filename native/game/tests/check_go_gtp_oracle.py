@@ -46,7 +46,7 @@ class GTP:
         return text
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--dashi",type=Path,required=True,help="exact host-accepted sl-game-kernel binary")
+    p.add_argument("--dashi",type=Path,required=True,help="exact host-accepted dashi-game-kernel binary")
     p.add_argument("--seconds",type=int,default=90)
     p.add_argument("--cpu-backend-confirmed",action="store_true",required=True,
                    help="explicit CPU-only KataGo configuration; no GPU use")

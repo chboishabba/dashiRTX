@@ -1,3 +1,5 @@
+> Native dashiRTX owner. Historical SLR PR references below record provenance only; active implementation and commands are local to this repository.
+
 # DASHI native game kernel (2026-12-08)
 
 Johl Brown / DASHI programme; reference chess move generation by Jordan Bray's chess crate 3.2.0 (https://docs.rs/chess/3.2.0/chess/). This is an isolated SLR Rust crate, intentionally not yet added to the parent workspace/lockfile. No new Python product semantics. Related branches: [formal consumer](https://github.com/chboishabba/dashi_agda/tree/research/dashi-game-kernel-20261208), [RTX consumer roadmap](https://github.com/chboishabba/dashiRTX/tree/research/dashi-game-kernel-20261208).
@@ -23,17 +25,17 @@ Independent Python finite models: 10,000 baseline max/min interval/budget cases,
 
 Planned native checks (once compilers and dependency closure available):
 ```sh
-cargo test --manifest-path crates/sl-game-kernel/Cargo.toml
-cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- perft 4
-cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- chess 3 10000
+cargo test --manifest-path native/game/Cargo.toml
+cargo run --release --manifest-path native/game/Cargo.toml -- perft 4
+cargo run --release --manifest-path native/game/Cargo.toml -- chess 3 10000
 ```
 No GitHub CI or GPU run requested or claimed.
 
 
 ## Go continuation (2026-12-08)
 Native Go module `src/go.rs`: six-word color bitboards, nonperiodic board neighbors, exact component and liberty flood, incident multi-group capture, suicide rejection, positional superko with exact persistent board history, pass exemption, two-pass raw area scoring (no external dead-stone adjudication), twice-komi, transactional rejection, checked J+1 undo, shared Game and retained frontier CLI. Supports 2–19 board widths and twice-komi -100..100. Current leaf estimator is stone count, not certified ownership. Search values refer only to chosen horizon and estimator.
-`cargo test --manifest-path crates/sl-game-kernel/Cargo.toml go::tests`
-`cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- go 9 15 2 5000`
+`cargo test --manifest-path native/game/Cargo.toml go::tests`
+`cargo run --release --manifest-path native/game/Cargo.toml -- go 9 15 2 5000`
 Optional zero-based row-major points or pass tokens replay exact history. The commands are acceptance specifications, not a request to run before remaining formal/native gates are ready.
 P0: G0 rules source and G2 inverse source written; G1 bitboards written but group/liberty cache not incremental (incident flood only); G3 persistent exact history written, no history-safe transposition canonicalization; G4 life/death, ladders/seki/ko threats open; G5 separator adequacy open; G6 influence and G7 strategic search open (shared finite frontier wired); G8 Vulkan, G9 GTP/SGF, G10 KataGo differential, G11 workspace and frame ABI open. Existing frontier materializes all children and is not a bounded-memory 19x19 search. Native Rust tests and Agda proof kernel not executed. No CI or GPU invocation.
 
@@ -48,10 +50,10 @@ DGF1 is a full snapshot baseline, not a bandwidth-compressed delta or authentica
 
 New executable paths, not yet run with Rust:
 ```sh
-cargo test --manifest-path crates/sl-game-kernel/Cargo.toml
-cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- bench 3 10000
-cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- frames 0123456789abcdef0123456789abcdef e2e4 e7e5 g1f3 undo > /tmp/game.dgf
-cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- view-frames < /tmp/game.dgf
+cargo test --manifest-path native/game/Cargo.toml
+cargo run --release --manifest-path native/game/Cargo.toml -- bench 3 10000
+cargo run --release --manifest-path native/game/Cargo.toml -- frames 0123456789abcdef0123456789abcdef e2e4 e7e5 g1f3 undo > /tmp/game.dgf
+cargo run --release --manifest-path native/game/Cargo.toml -- view-frames < /tmp/game.dgf
 ```
 
 New independently executed local Python controls: 94,626 abstract count/clock transport cases; 4,096 two-square dirty-mask cases; 4,160 randomized quadtree incremental/dense cases across 0..64 changed cells; one independent fixed-layout encoding (129-byte header + 68-byte key = 197 bytes). These are independent finite controls, not native source executions. The first layout assertion incorrectly expected 128 bytes; corrected to actual 129 and reran successfully. Earlier verification entries are inherited and not re-executed in this continuation. cargo/rustc/agda not installed. No CI or GPU.
@@ -78,11 +80,11 @@ DGD1 compact transport: 59-byte LE header + one new piece byte per dirty square 
 
 Commands for future native acceptance, not executed:
 ```sh
-cargo test --manifest-path crates/sl-game-kernel/Cargo.toml
-cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- session 2 10000 e2e4 e7e5 undo undo
-cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- bench 3 10000
-cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- delta-frames 0123456789abcdef0123456789abcdef e2e4 e7e5 undo > /tmp/game.dgf
-cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- view-frames < /tmp/game.dgf
+cargo test --manifest-path native/game/Cargo.toml
+cargo run --release --manifest-path native/game/Cargo.toml -- session 2 10000 e2e4 e7e5 undo undo
+cargo run --release --manifest-path native/game/Cargo.toml -- bench 3 10000
+cargo run --release --manifest-path native/game/Cargo.toml -- delta-frames 0123456789abcdef0123456789abcdef e2e4 e7e5 undo > /tmp/game.dgf
+cargo run --release --manifest-path native/game/Cargo.toml -- view-frames < /tmp/game.dgf
 ```
 Independent local Python model controls executed this continuation: 4,096 arbitrary board transitions / 262,144 source-ray comparisons against a coordinate-pair/intermediate-blocker oracle (41,830 reopened sources); 2,000 random shared DAGs / 13,698 expansions / 10,247 repeated child encounters, every acquired interval contained recursive minimax truth; 10,000 append/pop count index checks; five wire length cases; 4,096 arbitrary structural compact-delta round trips plus wrong-parent refusals. Not compiled native or legal-game differential receipts. Previous-turn counts not independently reverified here. cargo, rustc, agda absent in current container; no CI or GPU execution.
 
@@ -129,10 +131,10 @@ Executed independent local Python model: 65,536 operations, 13,401 admitted owne
 
 Acceptance commands (not executed here):
 ```sh
-cargo test --manifest-path crates/sl-game-kernel/Cargo.toml
-DASHI_GAME_MAX_PAYLOAD_BYTES=1048576 cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- chess 3 100000
-DASHI_GAME_ALLOC_TELEMETRY=1 cargo run --release --features allocation-telemetry --manifest-path crates/sl-game-kernel/Cargo.toml -- session 2 10000 e2e4 undo
-python crates/sl-game-kernel/tests/check_resource_ledger_model.py
+cargo test --manifest-path native/game/Cargo.toml
+DASHI_GAME_MAX_PAYLOAD_BYTES=1048576 cargo run --release --manifest-path native/game/Cargo.toml -- chess 3 100000
+DASHI_GAME_ALLOC_TELEMETRY=1 cargo run --release --features allocation-telemetry --manifest-path native/game/Cargo.toml -- session 2 10000 e2e4 undo
+python native/game/tests/check_resource_ledger_model.py
 ```
 
 Remaining physical P0: allocator-aware fallible preflight and reservation for scratch/growth, authoritative capacity accounting for actual storage (including allocator and shared external ownership), real runtime/session/frame/renderer reservations and native device retirement evidence; optimize inventory acquisition via incremental shared-subtree ownership deltas, avoid full key hashing and eager legal enumeration; formal concrete correspondence, Rust/Agda acceptance, UCI and full adjudication, Sudoku uniqueness, Go and RTX integration, matched benchmarks and spectral/LILA. No hard physical memory or strength claim.
@@ -154,17 +156,17 @@ Executed local independent Python model (source `tests/check_resource_graph_mode
 
 Native acceptance paths (not executed):
 ```sh
-cargo test --manifest-path crates/sl-game-kernel/Cargo.toml
-DASHI_GAME_STEP_SCRATCH_BYTES=65536 cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- chess 3 100000
-cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- stage-demo
-python crates/sl-game-kernel/tests/check_resource_graph_model.py
+cargo test --manifest-path native/game/Cargo.toml
+DASHI_GAME_STEP_SCRATCH_BYTES=65536 cargo run --release --manifest-path native/game/Cargo.toml -- chess 3 100000
+cargo run --release --manifest-path native/game/Cargo.toml -- stage-demo
+python native/game/tests/check_resource_graph_model.py
 ```
 
 Next physical gates: actual fallible bounded scratch producers and allocator capacity admission, eliminate remaining full semantic hash traversals, account whole runtime/session/external ownership and all metadata; native Vulkan renderer allocation and fence lifecycle with staged host-to-device ownership transfer, actual render comparison; compile and formal correspondence; UCI/full adjudication, Sudoku uniqueness, spectral evaluator and matched competitive benchmark. No hard RSS/VRAM or performance claim.
 
 ## Whole-endpoint reverse-solve supersedes earlier rolling P0 lists
 
-Controlling roadmap: https://github.com/chboishabba/dashi_agda/blob/research/dashi-game-kernel-20261208/Docs/roadmaps/GameWholeEndpointReverseSolve20261208.md . Original #88 sl-sudoku d1935199 merged with both parents (97cbe814) and local path dependency; `sudoku` now uses solve_conditioned, checks witnesses and reports Unique/Multiple/Unsatisfiable/BudgetExhausted. `sudoku-reference` is the weaker DAG comparator. Solver has separate budgets; no claim game payload cap bounds its allocations. Parallel Go GTP, SGF line, capture quotient and region envelopes preserved.
+Controlling roadmap: https://github.com/chboishabba/dashi_agda/blob/research/dashi-game-kernel-20261208/Docs/roadmaps/GameWholeEndpointReverseSolve20261208.md . Original #88 dashi-sudoku d1935199 merged with both parents (97cbe814) and local path dependency; `sudoku` now uses solve_conditioned, checks witnesses and reports Unique/Multiple/Unsatisfiable/BudgetExhausted. `sudoku-reference` is the weaker DAG comparator. Solver has separate budgets; no claim game payload cap bounds its allocations. Parallel Go GTP, SGF line, capture quotient and region envelopes preserved.
 
 Root-directed threshold demand source and constructive formal leaf: independent model established old optimistic selection and new threshold selection have identical step/leaf counts on all 3000 controls, so no default scheduling performance gain claimed. Optional `DASHI_GAME_PROOF_SCAN_EDGES` (0 default, max 4096) uses bounded proof/disproof cost estimates for standalone DAG/bench/UCI commands. Model 85,488 -> 82,047 acquisition steps, 9,676 -> 9,356 leaves, but 1,021,717 additional cost-edge scans; 880 improved, 90 worse, 2030 tied. Not a native speedup. Scratch now reserved before selection as well as expansion/attachment.
 
@@ -172,7 +174,7 @@ Chess active epoch repetition counts reset after pawn/capture/castle-right loss,
 
 Native `tile-stream` emits DGR1 fixture from validated DGF1/DGD1; actual 128x128 tiled raster descriptor, dirty tile update, dense audit; dashiRTX #5 shader and pinned #7 backend consumer. Core #7 fixes post-allocation aligned cap defect before vkAllocateMemory, preserves #6 quarantine. Device shader/fence run pending. Full descriptor upload and pixel readback validation not a sparse bandwidth claim. Window/swapchain, device completion-to-host ticket and actual total physical admission remain open.
 
-Independent Python controls executed: check_whole_game_cut.py 3,000 shared DAGs, 8,192 geometry transitions (26,533 changed squares, all direct/antipodal matches), 7,224 king-only graph states / 44,352 edges, 153,750 rank comparisons, 4,194,304 raster pixel observations over 256 frames. Source model not native. Native offline bounded host acceptance script: `python crates/sl-game-kernel/tests/check_game_host.py` from repo root with dependencies cached; includes both original Sudoku and game crate tests, UCI, closure, raster fixture. Current environment lacks cargo/rustc/agda/glslc/spirv-val; no native/kernel/GPU or CI acceptance. Do not request a device run until host/proof gates and lease pass. See controlling roadmap for full concrete remaining cut.
+Independent Python controls executed: check_whole_game_cut.py 3,000 shared DAGs, 8,192 geometry transitions (26,533 changed squares, all direct/antipodal matches), 7,224 king-only graph states / 44,352 edges, 153,750 rank comparisons, 4,194,304 raster pixel observations over 256 frames. Source model not native. Native offline bounded host acceptance script: `python native/game/tests/check_game_host.py` from repo root with dependencies cached; includes both original Sudoku and game crate tests, UCI, closure, raster fixture. Current environment lacks cargo/rustc/agda/glslc/spirv-val; no native/kernel/GPU or CI acceptance. Do not request a device run until host/proof gates and lease pass. See controlling roadmap for full concrete remaining cut.
 
 ### Go P0 reverse-solve endpoint (source-written)
 The controlling roadmap is [GameWholeEndpointReverseSolve20261208.md](https://github.com/chboishabba/dashi_agda/blob/research/dashi-game-kernel-20261208/Docs/roadmaps/GameWholeEndpointReverseSolve20261208.md).

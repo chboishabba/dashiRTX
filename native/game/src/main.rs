@@ -4,7 +4,7 @@ mod alloc_meter;
 #[global_allocator]
 static ALLOCATOR:alloc_meter::Metered=alloc_meter::Metered;
 use std::str::FromStr;
-use sl_game_kernel::{frontier::Frontier,dag::{Dag,Limits,ResourceConfig},chess_adapter::perft,sudoku::Sudoku,history::{HistoryChess,Session},frame::{Frame,Snapshot,Receiver,Delta,read_next}};
+use dashi_game_kernel::{frontier::Frontier,dag::{Dag,Limits,ResourceConfig},chess_adapter::perft,sudoku::Sudoku,history::{HistoryChess,Session},frame::{Frame,Snapshot,Receiver,Delta,read_next}};
 use chess::Board;
 fn main()->Result<(),String>{
     #[cfg(feature="allocation-telemetry")]
@@ -28,7 +28,7 @@ fn main()->Result<(),String>{
     let proof_scans=cap("DASHI_GAME_PROOF_SCAN_EDGES",0)?;
     match cmd.as_str(){
         "go-tile-stream"=>{
-            use sl_game_kernel::{go::Move,go_runtime::{GoRuntime,GoReceiver,GoAction,GoEvent},render_tiles::GoRaster};
+            use dashi_game_kernel::{go::Move,go_runtime::{GoRuntime,GoReceiver,GoAction,GoEvent},render_tiles::GoRaster};
             let n=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid size")?;
             let k=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid komi")?;
             let mut r=GoRuntime::new(n,k,[0;16],1,limits,resources,args.len().max(1))?;
@@ -52,7 +52,7 @@ fn main()->Result<(),String>{
             r.dag().audit_payload()?;r.dag().audit_graph(limits.nodes,limits.edges)?;
         }
         "go-proof"=>{
-            use sl_game_kernel::{go::Move,go_proof::{GoProof,ProofMode}};
+            use dashi_game_kernel::{go::Move,go_proof::{GoProof,ProofMode}};
             let mode=match args.get(1).map(String::as_str){Some("full")=>ProofMode::Full,Some("quotient")=>ProofMode::Quotient,Some("life-quotient")=>ProofMode::LifeQuotient,_=>return Err(usage.into())};
             let n=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid size")?;
             let k=args.get(3).ok_or(usage)?.parse().map_err(|_|"invalid komi")?;
@@ -67,12 +67,12 @@ fn main()->Result<(),String>{
         "verify-go-proof"=>{
             use std::io::Read;
             let mut input=std::io::stdin().lock();
-            let p=sl_game_kernel::go_proof::GoProof::read(&mut input).map_err(|e|e.to_string())?;
+            let p=dashi_game_kernel::go_proof::GoProof::read(&mut input).map_err(|e|e.to_string())?;
             let mut trailing=[0;1];if input.read(&mut trailing).map_err(|e|e.to_string())?!=0{return Err("trailing proof bytes".into());}
             match p.verify_independent(cap("DASHI_GO_PROOF_AUDIT_WORK",100_000_000)?){
-                sl_game_kernel::go_oracle::Audit::Accepted=>{},
-                sl_game_kernel::go_oracle::Audit::Rejected=>return Err("independent capture proof rejected".into()),
-                sl_game_kernel::go_oracle::Audit::WorkLimit=>return Err("independent proof work limit; unresolved".into()),
+                dashi_game_kernel::go_oracle::Audit::Accepted=>{},
+                dashi_game_kernel::go_oracle::Audit::Rejected=>return Err("independent capture proof rejected".into()),
+                dashi_game_kernel::go_oracle::Audit::WorkLimit=>return Err("independent proof work limit; unresolved".into()),
             }
             if !p.verify(){return Err("native capture proof correspondence failed".into());}
             println!("verified_capture={} horizon={} target={} mode={:?}",p.value,p.depth,p.target,p.mode);
@@ -81,7 +81,7 @@ fn main()->Result<(),String>{
             let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
             let steps:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid steps")?;
             if args.len()!=3||!(1..=12).contains(&depth){return Err(usage.into());}
-            sl_game_kernel::go_protocol::run_with_scratch(std::io::stdin().lock(),std::io::stdout().lock(),depth,steps,limits,resources,scratch)?;
+            dashi_game_kernel::go_protocol::run_with_scratch(std::io::stdin().lock(),std::io::stdout().lock(),depth,steps,limits,resources,scratch)?;
         }
         "perft"|"chess"=>{
             let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
@@ -103,7 +103,7 @@ fn main()->Result<(),String>{
             }
         }
         "go"|"go-bench"|"go-capture"|"go-capture-quotient"|"go-capture-envelope"=>{
-            use sl_game_kernel::go::{Go,Move};
+            use dashi_game_kernel::go::{Go,Move};
             let n:usize=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid size")?;
             let komi2:i32=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid twice-komi")?;
             let depth:u16=args.get(3).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
@@ -118,14 +118,14 @@ fn main()->Result<(),String>{
             }
             println!("scope=positional superko, pass-exempt, no suicide, two-pass raw area; finite horizon; score units={}",if target.is_some(){"binary first-capture"}else{"half points"});
             if let Some(target)=target{
-                use sl_game_kernel::go::CaptureQuery;
+                use dashi_game_kernel::go::CaptureQuery;
                 if cmd=="go-capture-envelope"{
                     let q=CaptureQuery::new(s,target).ok_or("capture target must be occupied")?;
                     let report=q.envelope(depth,budget,limits,resources,scratch,100_000)?;
                     println!("regional_envelope={report:?}");return Ok(());
                 }
                 if cmd=="go-capture-quotient"{
-                    use sl_game_kernel::{Game,go::CaptureQuotient};
+                    use dashi_game_kernel::{Game,go::CaptureQuotient};
                     use std::time::Instant;
                     let full=CaptureQuery::new(s.cold_cache_clone(),target).ok_or("capture target must be occupied")?;
                     let quotient=CaptureQuotient::new(CaptureQuery::new(s.cold_cache_clone(),target).ok_or("capture target must be occupied")?,depth);
@@ -161,7 +161,7 @@ fn main()->Result<(),String>{
                 println!("capture_within_horizon bounds={:?} stop={:?} proof={accepted:?} meter={:?}",d.bounds(),d.last_stop(),d.meter());
                 if matches!(accepted,Some((_,false))){return Err("capture proof replay failed".into());}
             }else if cmd=="go-bench"{
-                use sl_game_kernel::{analyze,memo::GoMemo};
+                use dashi_game_kernel::{analyze,memo::GoMemo};
                 use std::time::Instant;
                 let t=Instant::now();let base=analyze(&s.cold_cache_clone(),depth,budget);
                 println!("baseline bounds={:?} meter={:?} elapsed_us={}",base.bounds,base.meter,t.elapsed().as_micros());
@@ -179,7 +179,7 @@ fn main()->Result<(),String>{
                 if bounds.iter().map(|b|b.lower()).max()>bounds.iter().map(|b|b.upper()).min(){return Err("same-horizon intervals disagree".into());}
                 println!("all_exact={}",bounds.iter().all(|b|b.is_exact()));
             }else{
-                use sl_game_kernel::go::Color;
+                use dashi_game_kernel::go::Color;
                 for c in [Color::Black,Color::White]{
                     let life=s.pass_alive(c);println!("pass_alive {c:?} stones={:?} regions={:?}",life.stones(),life.regions());
                 }
@@ -191,7 +191,7 @@ fn main()->Result<(),String>{
         }
         "bench"=>{
             use std::time::Instant;
-            use sl_game_kernel::{analyze,memo::Memo};
+            use dashi_game_kernel::{analyze,memo::Memo};
             let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
             if depth>12{return Err("depth must be <=12".into());}
             let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
@@ -216,7 +216,7 @@ fn main()->Result<(),String>{
             println!("all_exact={}",bounds.iter().all(|b|b.is_exact()));
         }
         "export-dead-proof"|"verify-dead-proof"=>{
-            use sl_game_kernel::dead_board::{self,Verified};
+            use dashi_game_kernel::dead_board::{self,Verified};
             let budget:u64=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
             let s=HistoryChess::from_fen(&args.get(2..).ok_or(usage)?.join(" "))?;
             if cmd=="verify-dead-proof"{
@@ -230,7 +230,7 @@ fn main()->Result<(),String>{
             }
         }
         "dead-board"=>{
-            use sl_game_kernel::dead_board::{decide,verify_dead,verify_mate,Outcome};
+            use dashi_game_kernel::dead_board::{decide,verify_dead,verify_mate,Outcome};
             let budget:u64=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
             let s=HistoryChess::from_fen(&args.get(2..).ok_or(usage)?.join(" "))?;
             let (result,work)=decide(*s.board(),budget,limits.nodes);
@@ -246,14 +246,14 @@ fn main()->Result<(),String>{
         "mate-reach"=>{
             let budget:u64=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
             let fen=args.get(2..).ok_or(usage)?.join(" ");
-            let q=sl_game_kernel::mate_reach::MateReach::new(HistoryChess::from_fen(&fen)?);
+            let q=dashi_game_kernel::mate_reach::MateReach::new(HistoryChess::from_fen(&fen)?);
             let horizon=q.horizon()?;let mut d=Dag::with_resources(q,horizon,limits,resources)?;
             d.configure_scratch(scratch);d.configure_proof_order(proof_scans);d.refine(budget);
             println!("cooperative_mate horizon={} bounds={:?} stop={:?} meter={:?}",horizon,d.bounds(),d.last_stop(),d.meter());
         }
-        "uci"=>return sl_game_kernel::uci::run(limits,resources,scratch,proof_scans),
+        "uci"=>return dashi_game_kernel::uci::run(limits,resources,scratch,proof_scans),
         "stage-demo"=>{
-            let mut r=sl_game_kernel::runtime::Runtime::with_resources(HistoryChess::start(),[0;16],1,limits,resources)?;
+            let mut r=dashi_game_kernel::runtime::Runtime::with_resources(HistoryChess::start(),[0;16],1,limits,resources)?;
             r.configure_scratch(scratch);
             let a=r.stage_checkpoint()?;
             let transition=r.play_uci("e2e4")?;
@@ -271,7 +271,7 @@ fn main()->Result<(),String>{
             if depth>12{return Err("depth must be <=12".into());}
             let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
             // CLI-local stream, not exported to another producer.
-            let mut r=sl_game_kernel::runtime::Runtime::with_resources(HistoryChess::start(),[0;16],depth,limits,resources)?;
+            let mut r=dashi_game_kernel::runtime::Runtime::with_resources(HistoryChess::start(),[0;16],depth,limits,resources)?;
             r.configure_scratch(scratch);
             r.refine(budget);
             println!("initial bounds={:?} stop={:?} nodes={} edges={} ledger={:?}",r.dag().bounds(),r.dag().last_stop(),r.dag().resident_nodes(),r.dag().resident_edges(),r.dag().payload());
@@ -315,8 +315,8 @@ fn main()->Result<(),String>{
         "tile-stream"=>{
             use std::io::BufRead;
             let mut reader=std::io::BufReader::new(std::io::stdin().lock());
-            let mut view=sl_game_kernel::view::BoardView::new();
-            let mut raster=sl_game_kernel::render_tiles::Raster::new();
+            let mut view=dashi_game_kernel::view::BoardView::new();
+            let mut raster=dashi_game_kernel::render_tiles::Raster::new();
             let mut output=std::io::stdout().lock();let mut count=0;
             while !reader.fill_buf().map_err(|e|e.to_string())?.is_empty(){
                 let f=read_next(&mut reader,view.current()).map_err(|e|e.to_string())?;
@@ -329,7 +329,7 @@ fn main()->Result<(),String>{
         "view-frames"=>{
             use std::io::BufRead;
             let mut reader=std::io::BufReader::new(std::io::stdin().lock());
-            let mut view=sl_game_kernel::view::BoardView::new();let mut count=0;
+            let mut view=dashi_game_kernel::view::BoardView::new();let mut count=0;
             while !reader.fill_buf().map_err(|e|e.to_string())?.is_empty(){
                 let f=read_next(&mut reader,view.current()).map_err(|e|e.to_string())?;
                 let r=view.accept(f)?;
@@ -355,7 +355,7 @@ fn main()->Result<(),String>{
         }
         "sudoku-certified"|"verify-sudoku"=>{
             use std::io::{Read,Write};
-            use sl_sudoku::{Status,certified::Proof,solve_certified_banded,verify_proof};
+            use dashi_sudoku::{Status,certified::Proof,solve_certified_banded,verify_proof};
             const MAX_WIRE:u64=64*1024*1024;
             let digits=args.get(1).ok_or(usage)?.as_bytes();
             if digits.len()!=81||!digits.iter().all(u8::is_ascii_digit){return Err("expected 81 ASCII digits".into());}
@@ -383,7 +383,7 @@ fn main()->Result<(),String>{
             }
         }
         "export-chess-proof"|"verify-chess-proof"=>{
-            use sl_game_kernel::{chess_proof,uci,chess_geometry::GeometryChess};
+            use dashi_game_kernel::{chess_proof,uci,chess_geometry::GeometryChess};
             let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
             if depth>chess_proof::MAX_DEPTH{return Err("proof depth cap".into());}
             let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
@@ -401,7 +401,7 @@ fn main()->Result<(),String>{
             }
         }
         "chess-proof"=>{
-            use sl_game_kernel::{chess_geometry::GeometryChess,dag::verify_value};
+            use dashi_game_kernel::{chess_geometry::GeometryChess,dag::verify_value};
             let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
             if depth>12{return Err("depth must be <=12".into());}
             let steps:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid steps")?;
@@ -423,10 +423,10 @@ fn main()->Result<(),String>{
             let clues:Vec<usize>=digits.iter().map(|d|usize::from(*d-b'0')).collect();
             let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid node budget")?;
             let read_budget=|i:usize|->Result<u64,String>{args.get(i).map_or(Ok(0),|v|v.parse().map_err(|_|"invalid acquisition budget".into()))};
-            let r=sl_sudoku::solve_conditioned(3,&clues,budget,read_budget(3)?,read_budget(4)?,read_budget(5)?)
+            let r=dashi_sudoku::solve_conditioned(3,&clues,budget,read_budget(3)?,read_budget(4)?,read_budget(5)?)
                 .map_err(|e|format!("{e:?}"))?;
             for w in &r.witnesses{
-                if !sl_sudoku::verify(3,&clues,w){return Err("independent witness rejection".into());}
+                if !dashi_sudoku::verify(3,&clues,w){return Err("independent witness rejection".into());}
                 println!("solution={}",w.iter().map(|v|char::from(b'0'+*v as u8)).collect::<String>());
             }
             println!("sudoku_status={:?} witnesses={} metrics={:?}",r.status,r.witnesses.len(),r.metrics);
