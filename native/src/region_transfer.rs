@@ -50,12 +50,12 @@ impl Region {
         }
         Ok(Self{receiver,source,gap,blockers})
     }
-    fn visibility(&self,s:Rect,tests:&mut usize)->Visibility {
+    fn visibility_at(&self,receiver:Rect,s:Rect,tests:&mut usize)->Visibility {
         let mut clear=true;let d=self.gap as i128;
         for b in &self.blockers{
             *tests+=1;let z=b.z as i128;let q=d-z;
-            let lo:[i128;2]=std::array::from_fn(|i|q*self.receiver.lo[i] as i128+z*s.lo[i] as i128);
-            let hi:[i128;2]=std::array::from_fn(|i|q*self.receiver.hi[i] as i128+z*s.hi[i] as i128);
+            let lo:[i128;2]=std::array::from_fn(|i|q*receiver.lo[i] as i128+z*s.lo[i] as i128);
+            let hi:[i128;2]=std::array::from_fn(|i|q*receiver.hi[i] as i128+z*s.hi[i] as i128);
             if (0..2).any(|i|hi[i]<d*b.rect.lo[i] as i128||lo[i]>d*b.rect.hi[i] as i128){continue}
             if (0..2).all(|i|lo[i]>=d*b.rect.lo[i] as i128&&hi[i]<=d*b.rect.hi[i] as i128){
                 return Visibility::Blocked
@@ -64,13 +64,14 @@ impl Region {
         }
         if clear{Visibility::Clear}else{Visibility::Unresolved}
     }
-    fn cell(&self,s:Rect,tests:&mut usize)->Bound{
-        let vis=self.visibility(s,tests);
+    fn cell(&self,s:Rect,tests:&mut usize)->Bound{self.cell_at(self.receiver,s,tests)}
+    fn cell_at(&self,receiver:Rect,s:Rect,tests:&mut usize)->Bound{
+        let vis=self.visibility_at(receiver,s,tests);
         if vis==Visibility::Blocked{return Bound{lo:0,hi:0}}
         let z=self.gap as i128;let mut near=z*z;let mut far=z*z;
         for i in 0..2 {
-            let a=s.lo[i] as i128-self.receiver.hi[i] as i128;
-            let b=s.hi[i] as i128-self.receiver.lo[i] as i128;
+            let a=s.lo[i] as i128-receiver.hi[i] as i128;
+            let b=s.hi[i] as i128-receiver.lo[i] as i128;
             let low=if a<=0&&b>=0{0}else{a.abs().min(b.abs())};
             let high=a.abs().max(b.abs());
             near+=low*low;far+=high*high;
@@ -227,5 +228,160 @@ mod textured_tests{
         let block=Blocker{z:9,rect:Rect{lo:[-5,-5],hi:[5,5]}};
         let zero=Region::new(rec,src,18,vec![block]).unwrap().acquire_textured(&t,0,1).unwrap();
         assert_eq!(zero.rgb,[Bound{lo:0,hi:0};3]);assert_eq!(zero.source_reads,0);
+    }
+}
+
+
+// Joint source/receiver frontier. The receiver is the inclusive integer
+// sample lattice in Region.receiver, not a continuous pixel-area filter.
+// Every pair is a rectangle of that lattice times a disjoint source cell.
+// Contributions are accumulated at receiver-tree nodes, then propagated
+// once along the tree. No per-pair expansion into all covered pixels.
+use std::collections::BTreeMap;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct ReceiverPatch {
+    pub receiver:Rect,pub rgb:[Bound;3],pub tolerance_met:bool,
+}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct JointWork {
+    pub pair_tests:usize,pub blocker_tests:usize,pub source_references:usize,
+    pub source_reads:usize,pub source_node_visits:usize,pub receiver_nodes:usize,
+    pub source_splits:usize,pub receiver_splits:usize,pub retained_pairs:usize,
+    pub budget_stops:usize,pub irreducible_pairs:usize,
+}
+#[derive(Debug)]
+pub struct JointReceipt {
+    pub patches:Vec<ReceiverPatch>,pub work:JointWork,
+    pub source_generation:u64,pub tolerance_met:bool,
+}
+#[derive(Clone,Copy)]
+struct ReceiverNode {
+    rect:Rect,local:[Bound;3],children:Option<[usize;2]>,
+}
+fn zero_rgb()->[Bound;3]{[Bound{lo:0,hi:0};3]}
+fn add_rgb(a:[Bound;3],b:[Bound;3])->[Bound;3]{
+    std::array::from_fn(|i|Bound{lo:a[i].lo+b[i].lo,hi:a[i].hi+b[i].hi})
+}
+fn split_samples(r:Rect)->Option<[Rect;2]>{
+    let span=[r.hi[0]-r.lo[0],r.hi[1]-r.lo[1]];
+    let k=if span[0]>=span[1]{0}else{1};
+    if span[k]==0{return None}
+    let m=r.lo[k]+span[k]/2;let mut a=r;let mut b=r;
+    a.hi[k]=m;b.lo[k]=m+1;Some([a,b])
+}
+impl Region {
+    /// Width tolerance is per receiver sample, in the original Q40 byte
+    /// radiance units. A pair receives its source-area fraction of the
+    /// total budget. Failed budget/leaf refinement retains its sound
+    /// interval, never treats it as zero or admitted.
+    /// Geometry/source are borrowed immutably for the entire acquisition.
+    /// Source mapping and physical limits are those of acquire_textured.
+    pub fn acquire_joint(&self,texture:&SourceTexture,tolerance:i128,max_pairs:usize)
+        ->Result<JointReceipt,&'static str>{
+        if tolerance<0||max_pairs==0||max_pairs>1_000_000{return Err("joint budget")}
+        let side=3u32.pow(texture.depth() as u32);
+        let extent=[self.source.hi[0]-self.source.lo[0],self.source.hi[1]-self.source.lo[1]];
+        if extent.iter().any(|&v|v%side as i64!=0){return Err("unaligned diffuse texels")}
+        let step=extent.map(|v|v/side as i64);
+        let root_count=side as i128*side as i128;
+        let mut nodes=vec![ReceiverNode{rect:self.receiver,local:zero_rgb(),children:None}];
+        let mut pending=vec![(0usize,SourceCell{x:0,y:0,side})];
+        let mut cache=BTreeMap::<SourceCell,[u128;3]>::new();
+        let mut w=JointWork::default();
+        while let Some((id,c))=pending.pop(){
+            w.pair_tests+=1;
+            let p=nodes[id].rect;
+            let s=Rect{lo:[self.source.lo[0]+c.x as i64*step[0],self.source.lo[1]+c.y as i64*step[1]],
+                hi:[self.source.lo[0]+(c.x+c.side) as i64*step[0],self.source.lo[1]+(c.y+c.side) as i64*step[1]]};
+            let bound=self.cell_at(p,s,&mut w.blocker_tests);
+            let count=c.side as i128*c.side as i128;
+            let rgb=if bound.hi==0{zero_rgb()}else{
+                w.source_references+=1;
+                let sum=if let Some(v)=cache.get(&c){*v}else{
+                    let (v,n)=texture.sum(c)?;w.source_reads+=1;w.source_node_visits+=n;
+                    cache.insert(c,v);v
+                };
+                sum.map(|m|Bound{lo:mul_mean(bound.lo,m as i128,count,false),
+                    hi:mul_mean(bound.hi,m as i128,count,true)})
+            };
+            // Floor(area fraction * tolerance), computed without overflow.
+            let allowance=mul_mean(tolerance,count,root_count,false);
+            if rgb_width(rgb)>allowance{
+                let rec=split_samples(p);
+                let ps=(p.hi[0]-p.lo[0]).max(p.hi[1]-p.lo[1]);
+                let ss=(s.hi[0]-s.lo[0]).max(s.hi[1]-s.lo[1]);
+                let can_rec=rec.is_some();
+                let can_src=c.side>1;
+                let free=max_pairs-w.pair_tests-pending.len();
+                // Prefer the larger physical span; if its split does not
+                // fit the budget, the other valid split may still fit.
+                let choose_rec=can_rec&&free>=2&&(!can_src||ps>=ss||free<9);
+                if choose_rec{
+                    let kids=if let Some(k)=nodes[id].children{k}else{
+                        let k=[nodes.len(),nodes.len()+1];
+                        for rect in rec.expect("splittable receiver"){nodes.push(ReceiverNode{rect,local:zero_rgb(),children:None});}
+                        nodes[id].children=Some(k);k
+                    };
+                    pending.push((kids[1],c));pending.push((kids[0],c));w.receiver_splits+=1;
+                    continue
+                }
+                if can_src&&free>=9{
+                    let t=c.side/3;
+                    for j in (0..3).rev(){for i in (0..3).rev(){
+                        pending.push((id,SourceCell{x:c.x+i*t,y:c.y+j*t,side:t}));
+                    }}
+                    w.source_splits+=1;continue
+                }
+                if can_rec||can_src{w.budget_stops+=1}else{w.irreducible_pairs+=1}
+            }
+            nodes[id].local=add_rgb(nodes[id].local,rgb);w.retained_pairs+=1;
+        }
+        // Accumulate all ancestor contributions once, producing a disjoint
+        // receiver cover; no dense image is needed to publish this receipt.
+        w.receiver_nodes=nodes.len();let mut todo=vec![(0usize,zero_rgb())];
+        let mut patches=Vec::new();let mut admitted=true;
+        while let Some((id,parent))=todo.pop(){
+            let v=nodes[id];let rgb=add_rgb(parent,v.local);
+            if let Some(k)=v.children{todo.push((k[1],rgb));todo.push((k[0],rgb));}
+            else{
+                let ok=rgb_width(rgb)<=tolerance;admitted&=ok;
+                patches.push(ReceiverPatch{receiver:v.rect,rgb,tolerance_met:ok});
+            }
+        }
+        Ok(JointReceipt{patches,work:w,source_generation:texture.generation(),tolerance_met:admitted})
+    }
+}
+#[cfg(test)]
+mod joint_tests{
+    use super::*;
+    use crate::optical_chart::TextureNode;
+    #[test]fn coarse_blocked_and_budget_sound(){
+        let p=Rect{lo:[-3,-3],hi:[3,3]};let s=Rect{lo:[-9,-9],hi:[9,9]};
+        let t=SourceTexture::new(1,2,&[TextureNode::Uniform([10,20,30])],0).unwrap();
+        let b=Blocker{z:10,rect:Rect{lo:[-10,-10],hi:[10,10]}};
+        let r=Region::new(p,s,20,vec![b]).unwrap().acquire_joint(&t,0,1).unwrap();
+        assert!(r.tolerance_met);assert_eq!(r.patches.len(),1);assert_eq!(r.work.source_reads,0);
+        assert_eq!(r.patches[0].rgb,zero_rgb());
+        let region=Region::new(p,s,20,vec![]).unwrap();
+        for budget in [1,2,10,25,100,1000]{
+            let joint=region.acquire_joint(&t,0,budget).unwrap();
+            assert!(joint.work.pair_tests<=budget);
+            assert_eq!(joint.work.retained_pairs,1+8*joint.work.source_splits+joint.work.receiver_splits);
+            let mut covered=0;
+            for patch in joint.patches{
+                for y in patch.receiver.lo[1]..=patch.receiver.hi[1]{
+                    for x in patch.receiver.lo[0]..=patch.receiver.hi[0]{
+                        covered+=1;
+                        // Independent exact point sample at the source centre
+                        // is not an integral oracle; instead compare to the
+                        // existing fully refined point interval by overlap.
+                        let q=Region::new(Rect{lo:[x,y],hi:[x,y]},s,20,vec![]).unwrap()
+                            .acquire_textured(&t,0,91).unwrap().rgb;
+                        for i in 0..3{assert!(patch.rgb[i].lo<=q[i].hi&&q[i].lo<=patch.rgb[i].hi);}
+                    }
+                }
+            }
+            assert_eq!(covered,49);
+        }
     }
 }
