@@ -9,6 +9,7 @@ pub(super) struct Index{
 }
 impl Index{
     pub(super) fn links(&self)->usize{self.links}
+    pub(super) fn tiles_for(&self,id:u32)->&[usize]{self.by_primitive.get(&id).map_or(&[],Vec::as_slice)}
     pub(super) fn rect(&self,c:Camera,t:usize)->Rect{
         let x=(t%self.cols)*TILE;let y=(t/self.cols)*TILE;
         Rect{x0:x,x1:(x+TILE).min(c.width),y0:y,y1:(y+TILE).min(c.height)}

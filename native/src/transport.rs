@@ -2,7 +2,9 @@
 //! the retained operator is camera-independent. Integer finite-bounce target,
 //! plus a separate bound relative to the unrounded *same* finite-site model.
 //! No continuous rendering-equation quadrature or GPU error claim.
-use super::{Frame,Primitive,Scene,MAX,dot,sub,cross};
+use super::{Frame,Primitive,Scene,Rect,MAX,dot,sub,cross};
+use std::sync::atomic::{AtomicU64,Ordering};
+static NEXT_KERNEL:AtomicU64=AtomicU64::new(1);
 use std::collections::{BTreeMap,BTreeSet};
 const SCALE:u64=65536;
 const MAX_SITES:usize=1024;
@@ -97,7 +99,8 @@ fn ceil_div(a:u64,b:u64)->u64{a.div_ceil(b)}
 /// All site values are fixed-point radiance units; 65535 maps to full
 /// display intensity. Rows are nonnegative and strictly contractive.
 pub struct Kernel{
-    owner:u64,seq:u64,scene:Scene,sites:Vec<Site>,ids:BTreeMap<u32,usize>,
+    owner:u64,seq:u64,identity:u64,revision:u64,changed_final:BTreeSet<usize>,
+    scene:Scene,sites:Vec<Site>,ids:BTreeMap<u32,usize>,
     edges:Vec<Edge>,incoming:Vec<Vec<usize>>,outgoing:Vec<Vec<usize>>,
     levels:Vec<Vec<Rgb>>,q:u64,
 }
@@ -157,7 +160,8 @@ impl Kernel{
         let q=sums.iter().flatten().copied().max().unwrap_or(0);
         let mut w=Work{scene_records:frame.scene.len() as u64,..Work::default()};
         for e in &mut edges{e.visible=visibility(sites[e.from].point,sites[e.to].point,&frame.scene,&mut w);}
-        let mut k=Self{owner:frame.delta.owner,seq:frame.delta.seq,scene:frame.scene.clone(),
+        let identity=NEXT_KERNEL.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|n|n.checked_add(1)).map_err(|_|"kernel identity exhausted")?;
+        let mut k=Self{owner:frame.delta.owner,seq:frame.delta.seq,identity,revision:0,changed_final:BTreeSet::new(),scene:frame.scene.clone(),
             sites,ids,edges,incoming,outgoing,levels:vec![vec![[0;3];n];bounces as usize+1],q};
         for i in 0..n{k.levels[0][i]=k.sites[i].emission.map(u32::from);}
         for level in 1..k.levels.len(){for i in 0..n{
@@ -175,7 +179,7 @@ impl Kernel{
     }
     // Recompute only rows touched by changed E, changed K, or a changed
     // predecessor. Unchanged integer output kills its downstream residual.
-    fn reopen(&mut self,emit:&BTreeSet<usize>,changed_rows:&BTreeSet<usize>,w:&mut Work){
+    fn reopen(&mut self,emit:&BTreeSet<usize>,changed_rows:&BTreeSet<usize>,w:&mut Work)->BTreeSet<usize>{
         let mut changed=BTreeSet::new();
         for &i in emit{
             let value=self.sites[i].emission.map(u32::from);
@@ -191,15 +195,21 @@ impl Kernel{
                 if self.levels[level][i]!=value{self.levels[level][i]=value;changed.insert(i);w.changed_cells+=1;}
             }
         }
+        changed
     }
     /// Local source edits: validate entire transaction, retain K and all
     /// unaffected bounce layers. No geometry or visibility work.
     pub fn set_emissions(&mut self,edits:&[(u32,[u16;3])])->Result<Work,&'static str>{
         let mut seen=BTreeSet::new();
         for &(id,_) in edits{if !seen.insert(*self.ids.get(&id).ok_or("unknown site")?){return Err("duplicate emission");}}
-        let mut changed=BTreeSet::new();
-        for &(id,value) in edits{let i=self.ids[&id];if self.sites[i].emission!=value{self.sites[i].emission=value;changed.insert(i);}}
-        let mut w=Work::default();self.reopen(&changed,&BTreeSet::new(),&mut w);Ok(w)
+        let changed:BTreeSet<_>=edits.iter().filter_map(|&(id,value)|{
+            let i=self.ids[&id];(self.sites[i].emission!=value).then_some(i)
+        }).collect();
+        if changed.is_empty(){return Ok(Work::default());}
+        let next=self.revision.checked_add(1).ok_or("kernel revision exhausted")?;
+        for &(id,value) in edits{let i=self.ids[&id];self.sites[i].emission=value;}
+        let mut w=Work::default();self.changed_final=self.reopen(&changed,&BTreeSet::new(),&mut w);
+        self.revision=next;Ok(w)
     }
     /// Frame owns actual geometry. Compare snapshots on a new generation
     /// (charged), then reopen links touching any old/new changed bound.
@@ -208,6 +218,7 @@ impl Kernel{
     pub fn sync_geometry(&mut self,frame:&Frame)->Result<Work,&'static str>{
         if frame.delta.owner!=self.owner||frame.delta.seq<self.seq{return Err("foreign or stale frame");}
         if frame.delta.seq==self.seq{return Ok(Work::default());}
+        let next=self.revision.checked_add(1).ok_or("kernel revision exhausted")?;
         let mut w=Work{scene_records:(self.scene.len()+frame.scene.len()) as u64,..Work::default()};
         let mut changed=Vec::new();
         for (&id,&p) in &self.scene.0{
@@ -228,8 +239,9 @@ impl Kernel{
             }
         }
         self.scene=frame.scene.clone();self.seq=frame.delta.seq;
-        self.reopen(&BTreeSet::new(),&rows,&mut w);Ok(w)
+        self.changed_final=self.reopen(&BTreeSet::new(),&rows,&mut w);self.revision=next;Ok(w)
     }
+    pub fn revision(&self)->u64{self.revision}
     pub fn radiance(&self,id:u32)->Option<Rgb>{self.ids.get(&id).map(|&i|self.levels.last().unwrap()[i])}
     pub fn layer(&self,bounce:usize)->Option<&[Rgb]>{self.levels.get(bounce).map(Vec::as_slice)}
     pub fn bounces(&self)->usize{self.levels.len()-1}
@@ -248,15 +260,94 @@ impl Kernel{
     /// pixel yet; point-quadrature sites must match the desired observer.
     pub fn present(&self,frame:&Frame,background:[u8;3])->Result<Vec<LitSample>,&'static str>{
         if frame.delta.owner!=self.owner||frame.delta.seq!=self.seq{return Err("geometry not synchronized");}
-        Ok(frame.pixels().iter().map(|p|match p{
-            None=>LitSample::Known(background),
-            Some(h)=>match self.radiance(h.id){Some(v)=>LitSample::Known(display(v)),None=>LitSample::Unknown}
-        }).collect())
+        Ok(frame.pixels().iter().map(|p|self.sample(*p,background)).collect())
+    }
+    fn sample(&self,p:super::Pixel,bg:[u8;3])->LitSample{
+        match p{None=>LitSample::Known(bg),Some(h)=>match self.radiance(h.id){
+            Some(v)=>LitSample::Known(display(v)),None=>LitSample::Unknown}}
     }
 }
 pub fn display(v:Rgb)->[u8;3]{v.map(|x|((x.min(65535)*255+32767)/65535) as u8)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum LitSample{Known([u8;3]),Unknown}
+
+/// Retained display samples. Frame delta gives primary visibility changes;
+/// kernel revision gives radiance changes. Reuse the primary conservative
+/// reverse tile incidence rather than building a duplicate pixel index.
+/// Immediate-predecessor only: a missed delta needs a new checkpoint.
+pub struct LitView{
+    frame_owner:u64,frame_seq:u64,kernel_owner:u64,kernel_revision:u64,
+    width:usize,height:usize,background:[u8;3],samples:Vec<LitSample>,
+}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct ViewWork{
+    pub inspected_pixels:u64,pub writes:u64,pub shifted_pixels:u64,
+    pub radiance_tiles:u64,pub full_fallbacks:u64,
+}
+impl LitView{
+    pub fn checkpoint(frame:&Frame,kernel:&Kernel,background:[u8;3])->Result<Self,&'static str>{
+        Ok(Self{frame_owner:frame.delta.owner,frame_seq:frame.delta.seq,
+            kernel_owner:kernel.identity,kernel_revision:kernel.revision,
+            width:frame.camera.width,height:frame.camera.height,background,
+            samples:kernel.present(frame,background)?})
+    }
+    pub fn samples(&self)->&[LitSample]{&self.samples}
+    fn update_pixel(&mut self,i:usize,frame:&Frame,kernel:&Kernel,w:&mut ViewWork){
+        let value=kernel.sample(frame.pixels()[i],self.background);
+        if self.samples[i]!=value{self.samples[i]=value;w.writes+=1;}
+    }
+    fn update_rect(&mut self,r:Rect,frame:&Frame,kernel:&Kernel,ids:Option<&BTreeSet<u32>>,w:&mut ViewWork){
+        for y in r.y0..r.y1{for x in r.x0..r.x1{
+            let i=y*self.width+x;w.inspected_pixels+=1;
+            if ids.map_or(true,|ids|frame.pixels()[i].is_some_and(|h|ids.contains(&h.id))){
+                self.update_pixel(i,frame,kernel,w);
+            }
+        }}
+    }
+    fn shift(&mut self,dx:i64,dy:i64,w:&mut ViewWork){
+        let width=self.width as i64;let height=self.height as i64;
+        // Producer only emits a shift with nonempty overlap.
+        let x0=dx.max(0);let x1=(width+dx).min(width);
+        let y0=dy.max(0);let y1=(height+dy).min(height);
+        let len=(x1-x0) as usize;let sx=(x0-dx) as usize;
+        for j in 0..(y1-y0){
+            let y=if dy>0{y1-1-j}else{y0+j};let sy=(y-dy) as usize;
+            let src=sy*self.width+sx;let dst=y as usize*self.width+x0 as usize;
+            self.samples.copy_within(src..src+len,dst);
+        }
+        w.shifted_pixels+=len as u64*(y1-y0) as u64;
+    }
+    pub fn apply(&mut self,frame:&Frame,kernel:&Kernel)->Result<ViewWork,&'static str>{
+        let d=&frame.delta;
+        if d.owner!=self.frame_owner||kernel.identity!=self.kernel_owner||
+            kernel.owner!=d.owner||kernel.seq!=d.seq||
+            frame.camera.width!=self.width||frame.camera.height!=self.height{return Err("view owner, extent or geometry mismatch");}
+        let frame_changed=d.seq!=self.frame_seq;
+        let light_changed=kernel.revision!=self.kernel_revision;
+        if frame_changed&&(d.parent!=Some(self.frame_seq)||self.frame_seq.checked_add(1)!=Some(d.seq)){
+            return Err("missed frame delta; checkpoint required");
+        }
+        if light_changed&&self.kernel_revision.checked_add(1)!=Some(kernel.revision){
+            return Err("missed light delta; checkpoint required");
+        }
+        let mut w=ViewWork::default();
+        if frame_changed{
+            if let Some((dx,dy))=d.shift{self.shift(dx,dy,&mut w);}
+            for &r in &d.patches{self.update_rect(r,frame,kernel,None,&mut w);}
+        }
+        if light_changed&&!kernel.changed_final.is_empty(){
+            let ids:BTreeSet<_>=kernel.changed_final.iter().map(|&i|kernel.sites[i].id).collect();
+            if let Some(index)=&frame.index{
+                let tiles:BTreeSet<_>=ids.iter().flat_map(|&id|index.tiles_for(id).iter().copied()).collect();
+                w.radiance_tiles=tiles.len() as u64;
+                for t in tiles{self.update_rect(index.rect(frame.camera,t),frame,kernel,Some(&ids),&mut w);}
+            }else{
+                w.full_fallbacks+=1;self.update_rect(Rect::full(frame.camera),frame,kernel,Some(&ids),&mut w);
+            }
+        }
+        self.frame_seq=d.seq;self.kernel_revision=kernel.revision;Ok(w)
+    }
+}
 
 #[cfg(test)]
 mod tests{
@@ -297,6 +388,29 @@ mod tests{
         let s=Primitive::Sphere(Sphere{id:2,center:[0;3],radius:2,rgb:[0;3]});
         assert!(blocks([-5,2,0],[5,2,0],s));assert!(!blocks([-5,2,0],[0,2,0],s));
         assert!(blocks([2,0,0],[-2,0,0],s));assert!(!blocks([2,0,0],[5,0,0],s));
+    }
+    #[test]fn offscreen_blocker_changes_visible_transport_and_retained_view(){
+        let c=Camera{origin:[0;3],focal:48,cx:32,cy:24,width:65,height:49};
+        let receiver=Primitive::Triangle(Triangle{id:2,vertices:[[-100,-100,60],[100,-100,60],[0,100,60]],rgb:[0;3]});
+        let(mut f,_)=Frame::new(c,Scene::mixed([receiver]).unwrap()).unwrap();
+        let p=[DiffusePatch{site:Site{id:1,point:[80,0,20],emission:[60000;3]},normal:[0,0,1],area:100_000,reflectance:[0;3]},
+            DiffusePatch{site:Site{id:2,point:[0,0,60],emission:[0;3]},normal:[0,0,-1],area:100,reflectance:[32000;3]}];
+        let(mut k,_)=Kernel::from_patches(&f,&p,6).unwrap();
+        let mut v=LitView::checkpoint(&f,&k,[0;3]).unwrap();
+        assert!(k.radiance(2).unwrap()[0]>0);
+        assert_eq!(v.apply(&f,&k).unwrap(),ViewWork::default());
+        let p=Primitive::Sphere(Sphere{id:3,center:[40,0,40],radius:2,rgb:[0;3]});
+        let w=f.edit(&[Edit::Upsert(p)]).unwrap();assert_eq!(w.ray_tests,0);
+        assert_eq!(k.sync_geometry(&f).unwrap().changed_links,1);
+        assert_eq!(k.radiance(2),Some([0;3]));
+        let w=v.apply(&f,&k).unwrap();assert!(w.writes>0);
+        assert_eq!(v.samples(),k.present(&f,[0;3]).unwrap().as_slice());
+        f.edit(&[Edit::Remove(3)]).unwrap();k.sync_geometry(&f).unwrap();v.apply(&f,&k).unwrap();
+        let mut c=c;c.cx+=1;let scene=f.scene.clone();
+        f.update(c,scene).unwrap();k.sync_geometry(&f).unwrap();v.apply(&f,&k).unwrap();
+        assert_eq!(v.samples(),k.present(&f,[0;3]).unwrap().as_slice());
+        k.set_emissions(&[(1,[50000;3])]).unwrap();k.set_emissions(&[(1,[40000;3])]).unwrap();
+        assert!(v.apply(&f,&k).is_err());
     }
     #[test]fn patch_quadrature_and_contraction(){
         let f=frame();
