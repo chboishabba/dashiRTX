@@ -373,7 +373,7 @@ struct MomentBlock{values:Vec<Complex>,l1:f64}
 pub struct MomentWork{pub summaries:usize,pub translation_terms:usize,pub cache_hits:usize}
 pub struct MomentSource{
     nodes:Vec<WaveSection>,depth:u8,root:usize,degree:usize,
-    blocks:BTreeMap<(usize,u8),MomentBlock>,work:MomentWork,
+    blocks:BTreeMap<(usize,u8),MomentBlock>,work:MomentWork,generation:u64,
 }
 fn translation(degree:usize,offset:f64)->Vec<Vec<f64>>{
     let mut rows=vec![vec![1.]];
@@ -404,7 +404,7 @@ impl MomentSource{
             if h>12{return Err("wave source height")}heights.push(h);
         }
         if heights[root]>depth{return Err("wave source placement")}
-        let mut result=Self{nodes:nodes.to_vec(),depth,root,degree,blocks:BTreeMap::new(),work:MomentWork::default()};
+        let mut result=Self{nodes:nodes.to_vec(),depth,root,degree,blocks:BTreeMap::new(),work:MomentWork::default(),generation:0};
         let trans=[translation(degree,-2./3.),translation(degree,0.),translation(degree,2./3.)];
         result.build(root,depth,&trans)?;Ok(result)
     }
@@ -439,6 +439,7 @@ impl MomentSource{
         self.blocks.insert((id,h),b);self.work.summaries+=1;Ok(())
     }
     pub fn work(&self)->MomentWork{self.work}
+    pub fn generation(&self)->u64{self.generation}
     pub fn degree(&self)->usize{self.degree}
     pub fn depth(&self)->u8{self.depth}
     /// Read local normalized moments of any aligned placed cell.
@@ -522,5 +523,148 @@ mod source_moment_tests{
         let a=moment.observe([0.4,-0.7]).unwrap();let b=fine.observe([0.4,-0.7]).unwrap();
         assert!(a.field.sub(b.field).power().sqrt()<=a.model_error+b.model_error+1e-8);
         assert!(src.work().summaries<20);
+    }
+}
+
+
+// Persistent source-only edit: copy one placement path, with moment
+// correction in each ancestor's OWN local coordinates. In exact real
+// arithmetic the correction is exact; repeated f64 updates have rounding
+// error and require separate numerical qualification/rebuild policy.
+#[derive(Clone,Copy,Debug,Default)]
+pub struct MomentEditWork{pub new_sections:usize,pub corrected_moments:usize}
+impl MomentSource{
+    pub fn edit_texel(&mut self,x:u32,y:u32,value:Complex)->Result<MomentEditWork,&'static str>{
+        let span=3u32.pow(self.depth as u32);
+        if x>=span||y>=span||!value.finite(){return Err("moment edit domain")}
+        let (mut id,mut h,mut s,mut x,mut y)=(self.root,self.depth,span,x,y);
+        let mut path=Vec::new();
+        while h>0{
+            let q=s/3;let slot=((y/q)*3+x/q) as usize;
+            path.push((id,h,s,x,y,slot));
+            if let WaveSection::Branch(cs)=self.nodes[id]{id=cs[slot];}
+            x%=q;y%=q;s=q;h-=1;
+        }
+        let WaveSection::Uniform(old)=self.nodes[id] else{return Err("invalid edit leaf")};
+        if old.re==value.re&&old.im==value.im{return Ok(MomentEditWork::default())}
+        let n=self.degree+1;let count=path.len()+1;
+        if self.nodes.len()+count>1_000_000||(self.blocks.len()+count)*n*n>2_000_000{
+            return Err("moment edit storage budget")
+        }
+        let generation=self.generation.checked_add(1).ok_or("moment generation")?;
+        let delta=value.sub(old);
+        if !delta.finite(){return Err("moment delta range")}
+        let mut b=MomentBlock{values:vec![Complex::default();n*n],l1:value.re.hypot(value.im)};
+        b.values[0]=value;
+        if !b.l1.is_finite(){return Err("moment edit range")}
+        let mut staged=vec![(0,WaveSection::Uniform(value),b)];
+        let base=self.nodes.len();let mut new_id=base;
+        for (id,h,s,x,y,slot) in path.into_iter().rev(){
+            let mut cs=match self.nodes[id]{WaveSection::Uniform(_)=>[id;9],WaveSection::Branch(cs)=>cs};
+            cs[slot]=new_id;
+            let mut b=self.blocks[&(id,h)].clone();
+            let uv=[(2.*x as f64+1.)/s as f64-1.,(2.*y as f64+1.)/s as f64-1.];
+            let mut px=vec![1.;n];let mut py=px.clone();
+            for k in 1..n{px[k]=px[k-1]*uv[0];py[k]=py[k-1]*uv[1];}
+            let mass=delta.scale(1./(s as f64*s as f64));
+            for p in 0..n{for q in 0..n{b.values[p*n+q]=b.values[p*n+q].add(mass.scale(px[p]*py[q]));}}
+            // Recompute the nonnegative L1 summary from the nine children,
+            // not by subtracting two nearly cancelling absolute masses.
+            b.l1=0.;
+            for &child in &cs{
+                b.l1+=if child>=base{staged[child-base].2.l1/9.}
+                    else{self.blocks[&(child,h-1)].l1/9.};
+            }
+            if !b.l1.is_finite()||!b.values.iter().all(|v|v.finite()){return Err("moment edit range")}
+            new_id=base+staged.len();staged.push((h,WaveSection::Branch(cs),b));
+        }
+        for (h,node,b) in staged{
+            let id=self.nodes.len();self.nodes.push(node);self.blocks.insert((id,h),b);
+        }
+        self.root=new_id;self.generation=generation;
+        Ok(MomentEditWork{new_sections:count,corrected_moments:(count-1)*n*n})
+    }
+}
+// Work selector for the SAME finite scalar Rayleigh-Sommerfeld target.
+// This uses an explicit arithmetic-term proxy, not calibrated wall time.
+// Periodic FFT is not silently substituted for this free-space kernel.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum RegionalMethod{Direct,Separated}
+#[derive(Debug)]
+pub struct RegionalBatch{
+    pub method:RegionalMethod,pub observations:Vec<RegionalObservation>,
+    pub direct_pairs:usize,pub selected_terms:usize,
+}
+pub fn observe_regional_batch(source:[f64;2],receiver:[f64;2],z:f64,wavelength:f64,
+    tolerance:f64,max_degree:usize,samples:&[RegionalSample],endpoints:&[[f64;2]])
+    ->Result<RegionalBatch,&'static str>{
+    if z<=0.||wavelength<=0.||tolerance<=0.||max_degree>32||
+        ![z,wavelength,tolerance].iter().all(|x|x.is_finite())||
+        source.iter().chain(receiver.iter()).any(|x|!x.is_finite()||*x<0.)||
+        samples.iter().any(|s|!RegionalWave::valid_uv(s.uv)||!s.field.finite())||
+        endpoints.iter().any(|&uv|!RegionalWave::valid_uv(uv)){
+        return Err("regional batch domain")
+    }
+    let direct_pairs=samples.len().checked_mul(endpoints.len()).ok_or("direct work range")?;
+    if let Ok(chart)=RegionalWave::new(source,receiver,z,wavelength,tolerance,max_degree){
+        if let Some(work)=samples.len().checked_add(endpoints.len()).and_then(|n|n.checked_mul(chart.rank())){
+            if work<direct_pairs{
+                let m=chart.moments(samples)?;
+                let observations=endpoints.iter().map(|&uv|m.observe(uv)).collect::<Result<Vec<_>,_>>()?;
+                return Ok(RegionalBatch{method:RegionalMethod::Separated,observations,direct_pairs,selected_terms:work})
+            }
+        }
+    }
+    let q=TAU*(z/wavelength);let scale=(1./wavelength)/z;
+    let a=source.map(|x|x/z);let b=receiver.map(|x|x/z);
+    if !q.is_finite()||q<=0.||q>1e12||!scale.is_finite()||scale<=0.{
+        return Err("direct wave range")
+    }
+    let carrier=Complex::cis(q);
+    let mut observations=Vec::with_capacity(endpoints.len());
+    for &uv in endpoints{
+        let mut field=Complex::default();
+        for s in samples{
+            let dist=(uv[0]*b[0]-s.uv[0]*a[0]).powi(2)+(uv[1]*b[1]-s.uv[1]*a[1]).powi(2);
+            let r=(1.+dist).sqrt();
+            let h=Complex{re:1./q/r/r/r,im:-1./r/r}
+                .mul(Complex::cis(q*(dist/(r+1.)))).mul(carrier).scale(scale);
+            if !h.finite(){return Err("direct kernel range")}
+            field=field.add(h.mul(s.field));
+        }
+        if !field.finite(){return Err("direct field range")}
+        // Zero analytical approximation error only. NOT zero numerical
+        // error, nor any continuum quadrature or physical calibration claim.
+        observations.push(RegionalObservation{field,model_error:0.,terms:samples.len()});
+    }
+    Ok(RegionalBatch{method:RegionalMethod::Direct,observations,direct_pairs,selected_terms:direct_pairs})
+}
+#[cfg(test)]
+mod moment_update_tests{
+    use super::*;
+    #[test]fn local_edit_changes_only_placed_occurrence(){
+        let mut src=MomentSource::new(&[WaveSection::Uniform(real(1.))],0,4,6).unwrap();
+        let cell=SourceCell{x:0,y:0,side:81};
+        let before=src.section(cell).unwrap().0.to_vec();
+        let w=src.edit_texel(0,80,real(-1.)).unwrap();
+        assert_eq!(w.new_sections,5);assert_eq!(src.generation(),1);
+        let (after,l1)=src.section(cell).unwrap();
+        assert!((l1-1.).abs()<1e-12);
+        for p in 0..7{for q in 0..7{
+            let expected=before[p*7+q].re-2./6561.*(-80_f64/81.).powi(p as i32)*(80_f64/81.).powi(q as i32);
+            assert!((after[p*7+q].re-expected).abs()<1e-12);
+        }}
+        assert_eq!(src.section(SourceCell{x:0,y:80,side:1}).unwrap().0[0].re,-1.);
+        assert_eq!(src.section(SourceCell{x:80,y:80,side:1}).unwrap().0[0].re,1.);
+    }
+    #[test]fn cost_proxy_chooses_without_dense_oracle(){
+        let s=RegionalSample{uv:[0.;2],field:real(1.)};
+        let one=observe_regional_batch([0.01;2],[0.01;2],10.,0.001,0.001,16,&[s],&[[0.;2]]).unwrap();
+        assert_eq!(one.method,RegionalMethod::Direct);
+        let many=observe_regional_batch([0.01;2],[0.01;2],10.,0.001,0.001,16,&[s;64],&[[0.;2];64]).unwrap();
+        assert_eq!(many.method,RegionalMethod::Separated);
+        assert!(many.selected_terms<many.direct_pairs);
+        assert!(many.observations[0].field.sub(one.observations[0].field.scale(64.)).power().sqrt()
+            <=many.observations[0].model_error+1e-7);
     }
 }
