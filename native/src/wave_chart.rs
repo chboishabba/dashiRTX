@@ -137,3 +137,106 @@ mod tests {
         assert_eq!(incoherent_power(&[(-1,Wave::ONE)]),None);
     }
 }
+
+
+/// Fixed-topology sparse signed reopening. Zero-weight slots remain indexed;
+/// arbitrary topology changes still use Resident::replace_layer/rebuild.
+use std::collections::{BTreeMap,BTreeSet};
+#[derive(Clone,Copy,Debug)]
+pub struct WeightEdit {pub layer:usize,pub edge:usize,pub weight:Wave}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct SparseWork {pub edges:usize,pub changed_states:usize,pub layers:usize}
+pub struct SparseResident {
+    chart:Chart, states:Vec<Vec<Wave>>, outgoing:Vec<Vec<Vec<usize>>>
+}
+impl Wave {
+    fn sub(self,b:Self)->Option<Self>{
+        Some(Self{re:self.re.checked_sub(b.re)?,im:self.im.checked_sub(b.im)?})
+    }
+}
+impl Chart {
+    pub fn sparse_resident(self,input:&[Wave])->Result<SparseResident,&'static str>{
+        let states=self.evaluate(input)?.states;
+        let outgoing=self.layers.iter().enumerate().map(|(i,l)|{
+            let mut rows=vec![Vec::new();states[i].len()];
+            for (j,e) in l.edges.iter().enumerate(){rows[e.from].push(j);}
+            rows
+        }).collect();
+        Ok(SparseResident{chart:self,states,outgoing})
+    }
+}
+impl SparseResident {
+    pub fn states(&self)->&[Vec<Wave>]{&self.states}
+    /// Reopen exactly the union of changed weight slots and outgoing edges
+    /// of changed predecessor states. Stage changes before publishing.
+    pub fn edit(&mut self,inputs:&[(usize,Wave)],weights:&[WeightEdit])->Result<SparseWork,&'static str>{
+        let mut source=BTreeMap::new();
+        for &(i,v) in inputs{
+            if i>=self.states[0].len()||source.insert(i,v).is_some(){return Err("invalid input edit")}
+        }
+        source.retain(|i,v|*v!=self.states[0][*i]);
+        let mut edits:BTreeMap<usize,BTreeMap<usize,Wave>>=BTreeMap::new();
+        for e in weights{
+            if self.chart.layers.get(e.layer).and_then(|l|l.edges.get(e.edge)).is_none()||
+                edits.entry(e.layer).or_default().insert(e.edge,e.weight).is_some(){return Err("invalid weight edit")}
+        }
+        for (&i,row) in &mut edits{row.retain(|j,v|*v!=self.chart.layers[i].edges[*j].weight);}
+        edits.retain(|_,row|!row.is_empty());
+        let mut staged=vec![source];let mut work=SparseWork::default();
+        work.changed_states=staged[0].len();
+        for (i,l) in self.chart.layers.iter().enumerate(){
+            let prev=&staged[i];let edit=edits.get(&i);
+            let mut touched=BTreeSet::new();
+            for &j in prev.keys(){touched.extend(self.outgoing[i][j].iter().copied());}
+            if let Some(row)=edit{touched.extend(row.keys().copied());}
+            let mut delta:BTreeMap<usize,Wave>=BTreeMap::new();
+            work.layers+=usize::from(!touched.is_empty());
+            for j in touched {
+                let e=l.edges[j];let old=self.states[i][e.from];
+                let new=prev.get(&e.from).copied().unwrap_or(old);
+                let weight=edit.and_then(|row|row.get(&j)).copied().unwrap_or(e.weight);
+                let a=e.weight.mul(old).ok_or("old product overflow")?;
+                let b=weight.mul(new).ok_or("new product overflow")?;
+                let d=b.sub(a).ok_or("defect overflow")?;
+                let v=delta.entry(e.to).or_insert(Wave::ZERO);
+                *v=v.add(d).ok_or("defect sum overflow")?;work.edges+=1;
+            }
+            let mut next=BTreeMap::new();
+            for (j,d) in delta{
+                if d!=Wave::ZERO{
+                    let v=self.states[i+1][j].add(d).ok_or("output overflow")?;
+                    next.insert(j,v);
+                }
+            }
+            work.changed_states+=next.len();staged.push(next);
+        }
+        for (i,row) in staged.into_iter().enumerate(){for (j,v) in row{self.states[i][j]=v;}}
+        for (i,row) in edits{for (j,v) in row{self.chart.layers[i].edges[j].weight=v;}}
+        Ok(work)
+    }
+}
+#[cfg(test)]
+mod sparse_tests{
+    use super::*;
+    fn w(n:i128)->Wave{Wave{re:n,im:0}}
+    #[test] fn signed_reopening_matches_full_and_retains_cancellation(){
+        let n=128;
+        let l=Layer{outputs:n,edges:(0..n).map(|i|Edge{from:i,to:i,weight:Wave::ONE}).collect()};
+        let mut layers=vec![l;8];layers[2].edges.push(Edge{from:0,to:0,weight:w(-1)});
+        let mut input=vec![Wave::ONE;n];
+        let mut resident=Chart::new(n,layers.clone()).unwrap().sparse_resident(&input).unwrap();
+        assert_eq!(resident.states()[8][0],Wave::ZERO);
+        let edit=WeightEdit{layer:2,edge:n,weight:Wave::ONE};
+        let work=resident.edit(&[],&[edit]).unwrap();
+        layers[2].edges[n].weight=Wave::ONE;
+        assert_eq!(work.edges,6);
+        assert_eq!(resident.states(),Chart::new(n,layers.clone()).unwrap().evaluate(&input).unwrap().states.as_slice());
+        input[7]=w(3);
+        let work=resident.edit(&[(7,w(3))],&[]).unwrap();
+        assert_eq!(work.edges,8);
+        assert_eq!(resident.states(),Chart::new(n,layers).unwrap().evaluate(&input).unwrap().states.as_slice());
+        let before=resident.states().to_vec();
+        assert!(resident.edit(&[(0,w(i128::MAX))],&[]).is_err());
+        assert_eq!(resident.states(),before.as_slice());
+    }
+}
