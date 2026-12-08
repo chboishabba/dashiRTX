@@ -240,3 +240,110 @@ mod sparse_tests{
         assert_eq!(resident.states(),before.as_slice());
     }
 }
+
+
+// Observer-endpoint pullback, on an already acquired finite linear chart.
+// The borrowed chart is immutable for the lifetime of the index. A geometry
+// edit must rebuild/reopen the row; a present zero is not a permanent cut.
+pub struct PullIndex<'a> {
+    chart: &'a Chart,
+    incoming: Vec<Vec<Vec<usize>>>,
+}
+#[derive(Debug,PartialEq,Eq)]
+pub struct PulledRow {
+    // Bilinear row coefficients, NOT Hermitian coordinates. For a Hermitian
+    // adjoint representation conjugate these coefficients.
+    pub coefficients: BTreeMap<usize,Wave>,
+    // Structural reachability includes zero slots and cancelled paths.
+    pub structural_sources: BTreeSet<usize>,
+    pub structural_edges: Vec<(usize,usize)>,
+    pub edge_visits:usize,
+}
+impl Chart {
+    pub fn pull_index(&self)->PullIndex<'_>{
+        let incoming=self.layers.iter().map(|l|{
+            let mut rows=vec![Vec::new();l.outputs];
+            for (j,e) in l.edges.iter().enumerate(){rows[e.to].push(j);}
+            rows
+        }).collect();
+        PullIndex{chart:self,incoming}
+    }
+}
+impl PullIndex<'_> {
+    /// Pull one amplitude observer through complete indexed predecessors.
+    /// No source amplitude or forward dense evaluation is required.
+    pub fn endpoint(&self,endpoint:usize)->Result<PulledRow,&'static str>{
+        let width=self.chart.layers.last().map_or(self.chart.input_width,|l|l.outputs);
+        if endpoint>=width{return Err("endpoint index")}
+        let mut row=BTreeMap::from([(endpoint,Wave::ONE)]);
+        let mut support=BTreeSet::from([endpoint]);
+        let mut edges=Vec::new();
+        for (i,l) in self.chart.layers.iter().enumerate().rev(){
+            let mut prev=BTreeMap::new();let mut previous_support=BTreeSet::new();
+            for v in support {
+                let c=row.get(&v).copied().unwrap_or(Wave::ZERO);
+                for &j in &self.incoming[i][v]{
+                    let e=l.edges[j];
+                    edges.push((i,j));previous_support.insert(e.from);
+                    if c!=Wave::ZERO&&e.weight!=Wave::ZERO{
+                        let d=c.mul(e.weight).ok_or("pull product overflow")?;
+                        let a=prev.entry(e.from).or_insert(Wave::ZERO);
+                        *a=a.add(d).ok_or("pull sum overflow")?;
+                    }
+                }
+            }
+            prev.retain(|_,v|*v!=Wave::ZERO);
+            row=prev;support=previous_support;
+        }
+        Ok(PulledRow{coefficients:row,structural_sources:support,edge_visits:edges.len(),structural_edges:edges})
+    }
+}
+impl PulledRow {
+    /// Acquire only nonzero signed coefficients' source values. Fixed chart
+    /// and exact algebra only; source access cost is outside this receipt.
+    pub fn observe(&self,mut acquire:impl FnMut(usize)->Result<Wave,&'static str>)->Result<Wave,&'static str>{
+        let mut sum=Wave::ZERO;
+        for (&j,&c) in &self.coefficients{
+            let d=c.mul(acquire(j)?).ok_or("observe product overflow")?;
+            sum=sum.add(d).ok_or("observe sum overflow")?;
+        }
+        Ok(sum)
+    }
+    /// Bound |delta detector amplitude|_1 by sum |c_j|_1 * eps_j.
+    /// eps is a caller-provided certified source residual L1 bound.
+    pub fn source_error_bound(&self,mut eps:impl FnMut(usize)->Result<i128,&'static str>)->Result<i128,&'static str>{
+        let mut bound=0_i128;
+        for (&j,&c) in &self.coefficients{
+            let e=eps(j)?;
+            if e<0{return Err("negative residual bound")}
+            let n=c.re.checked_abs().and_then(|a|a.checked_add(c.im.checked_abs()?)).ok_or("norm overflow")?;
+            bound=bound.checked_add(n.checked_mul(e).ok_or("bound product overflow")?).ok_or("bound sum overflow")?;
+        }
+        Ok(bound)
+    }
+}
+#[cfg(test)]
+mod pull_tests{
+    use super::*;
+    fn w(re:i128,im:i128)->Wave{Wave{re,im}}
+    #[test] fn pull_cancels_but_retains_structural_dependency(){
+        let c=Chart::new(3,vec![
+            Layer{outputs:3,edges:vec![
+                Edge{from:0,to:0,weight:Wave::ONE},Edge{from:0,to:1,weight:Wave::ONE},
+                Edge{from:1,to:2,weight:w(0,2)},Edge{from:2,to:2,weight:Wave::ZERO}]},
+            Layer{outputs:2,edges:vec![
+                Edge{from:0,to:0,weight:Wave::ONE},Edge{from:1,to:0,weight:w(-1,0)},
+                Edge{from:2,to:0,weight:Wave::ONE},Edge{from:2,to:1,weight:Wave::ONE}]}
+        ]).unwrap();
+        let input=[w(9,4),w(2,3),w(100,0)];
+        let index=c.pull_index();let row=index.endpoint(0).unwrap();
+        assert_eq!(row.structural_sources,BTreeSet::from([0,1,2]));
+        assert_eq!(row.coefficients,BTreeMap::from([(1,w(0,2))]));
+        assert_eq!(row.edge_visits,7);
+        let mut calls=0;
+        let value=row.observe(|j|{calls+=1;Ok(input[j])}).unwrap();
+        assert_eq!(calls,1);
+        assert_eq!(value,c.evaluate(&input).unwrap().states[2][0]);
+        assert_eq!(row.source_error_bound(|_|Ok(3)),Ok(6));
+    }
+}
