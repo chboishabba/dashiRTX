@@ -26,6 +26,7 @@ def main():
     p.add_argument("--core", type=Path, required=True)
     p.add_argument("--fixture", type=Path, required=True)
     p.add_argument("--queue-family", type=int, required=True)
+    p.add_argument("--queue-policy", choices=("auto","dedicated_compute_required","graphics_compute_required"), required=True)
     p.add_argument("--allocation-cap", type=int, default=8*1024*1024)
     p.add_argument("--fence-ms", type=int, default=5000)
     a = p.parse_args()
@@ -40,7 +41,7 @@ def main():
     count = 0
     with a.fixture.open("rb") as f, ResidentStream(
         max_allocation_bytes=a.allocation_cap, vendor_id=0x1002,
-        shader_dir=shader_dir, queue_policy="explicit", queue_family_index=a.queue_family,
+        shader_dir=shader_dir, queue_policy=a.queue_policy, queue_family_index=a.queue_family,
         fence_timeout_ns=a.fence_ms*1000000
     ) as s:
         s.buffer("data", (WORDS,), np.uint32)
