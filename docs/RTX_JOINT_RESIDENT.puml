@@ -1,0 +1,33 @@
+@startuml
+title dashiRTX — resident regional transport (component view)
+skinparam shadowing false
+skinparam componentStyle rectangle
+actor "Scene producer" as Producer
+actor "Observer" as Observer
+package "Native dashiRTX" {
+  component "SourceTexture\nExact radix sums" as Texture
+  component "Region\nPhysical kernel and visibility" as Region
+  component "JointResident\nSource and blocker transactions" as Resident
+  component "JointCut\nRetained pair tree and intervals" as Cut
+  component "Source-cell reverse index" as Index
+  component "Patch publication\nBounds + both generations" as Publish
+}
+Producer --> Resident : source texel / blocker edit
+Observer --> Resident : initial acquisition / refine
+Resident --> Texture : ancestor mass correction
+Resident --> Region : re-evaluate affected kernels
+Resident --> Index : locate edited source ancestors
+Resident --> Cut : replace retained terms
+Region --> Cut : build joint support tree
+Texture --> Cut : exact source sums
+Cut --> Publish : accumulate receiver tree
+Publish --> Observer : admitted or unresolved patches
+note right of Cut
+Keep structural zero pairs.
+Prune only outside old AND new support.
+end note
+note bottom of Publish
+Publication walks receiver tree.
+Dense presentation is separate.
+end note
+@enduml
