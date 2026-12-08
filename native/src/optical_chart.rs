@@ -419,7 +419,7 @@ mod tests{
 pub struct SourceCell {pub x:u32,pub y:u32,pub side:u32}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct SourceBox {
-    pub emitter:u32,pub lo:[u32;2],pub hi:[u32;2],
+    emitter:u32,lo:[u32;2],hi:[u32;2],
     depth:u8,num:[u128;3],den:u128,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -458,6 +458,8 @@ impl Chart {
     }
 }
 impl SourceBox {
+    pub fn emitter(&self)->u32{self.emitter}
+    pub fn bounds(&self)->([u32;2],[u32;2]){(self.lo,self.hi)}
     /// Read a source-owned exact RGB sum for a radix-3 cell by its address.
     /// The source must bind sums to the same emitter/version/texture and
     /// define each parent sum as the sum of its nine disjoint children.
