@@ -896,3 +896,152 @@ mod directional_tests{
         assert_eq!(new.field.re,r.observe(1,[0.;2]).unwrap().field.re);
     }
 }
+
+
+// Adaptive directional product cut. Same source-split/add and receiver-
+// split/select semantics as region_transfer's PointwiseCut. A successful
+// constructor covers the complete root product; budget failure refuses
+// the construction rather than dropping unresolved physical support.
+#[derive(Clone,Copy,Debug)]
+pub struct DirectionalView{
+    pub center:[f64;2],pub half:[f64;2],pub gap:f64,pub wavelength:f64,
+    /// Uniform normalized pointwise kernel approximation allowance.
+    /// Field error is returned separately after summing physical bounds.
+    pub tolerance:f64,
+}
+#[derive(Clone,Copy)]
+enum DirectionalTaskKind{Pending,Row(usize),Source(usize),Receiver(usize,usize)}
+#[derive(Clone,Copy)]
+struct DirectionalTask{cell:SourceCell,center:[f64;2],half:[f64;2],kind:DirectionalTaskKind}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct DirectionalFrontierWork{
+    pub pair_tests:usize,pub source_splits:usize,pub receiver_splits:usize,
+    pub retained_rows:usize,pub acquisition:DirectionalWork,
+}
+#[derive(Clone,Copy,Debug)]
+pub struct DirectionalResult{
+    pub observation:RegionalObservation,pub support_visits:usize,
+}
+pub struct DirectionalFrontier{
+    resident:DirectionalResident,tasks:Vec<DirectionalTask>,view:DirectionalView,
+}
+impl DirectionalFrontier{
+    pub fn new(source:MomentSource,root_center:[f64;2],root_half:[f64;2],view:DirectionalView,
+        pair_budget:usize,character_budget:usize)->Result<(Self,DirectionalFrontierWork),&'static str>{
+        if pair_budget==0||pair_budget>1_000_000||
+            root_center.iter().chain(view.center.iter()).any(|x|!x.is_finite())||
+            root_half.iter().any(|x|!x.is_finite()||*x<=0.)||
+            view.half.iter().any(|x|!x.is_finite()||*x<0.)||
+            ![view.gap,view.wavelength,view.tolerance].iter().all(|x|x.is_finite()&&*x>0.){
+            return Err("directional frontier domain")
+        }
+        let span=3u32.pow(source.depth() as u32);
+        let mut tasks=vec![DirectionalTask{cell:SourceCell{x:0,y:0,side:span},
+            center:view.center,half:view.half,kind:DirectionalTaskKind::Pending}];
+        let mut todo=vec![(0usize,0u8)];let mut demands=Vec::new();
+        let mut w=DirectionalFrontierWork::default();
+        while let Some((id,depth))=todo.pop(){
+            let t=tasks[id];let c=t.cell;w.pair_tests+=1;
+            let fraction=c.side as f64/span as f64;
+            let half=root_half.map(|x|x*fraction);
+            let centre=std::array::from_fn::<_,2,_>(|i|
+                root_center[i]+root_half[i]*(2.*[c.x,c.y][i] as f64/span as f64+fraction-1.));
+            let offset=std::array::from_fn(|i|t.center[i]-centre[i]);
+            match DirectionalWave::new(half,t.half,offset,view.gap,view.wavelength,view.tolerance){
+                Ok(_)=>{
+                    tasks[id].kind=DirectionalTaskKind::Row(demands.len());
+                    demands.push(DirectionalDemand{cell:c,receiver_center:t.center,receiver_half:t.half,
+                        gap:view.gap,wavelength:view.wavelength,tolerance:view.tolerance});continue
+                },
+                Err("directional wave needs refinement"|"directional wave range")=>{},
+                Err(e)=>return Err(e),
+            }
+            let free=pair_budget-tasks.len();
+            let axis=usize::from(t.half[1]>t.half[0]);
+            let can_receiver=depth<32&&t.half[axis]>0.&&free>=2;
+            let can_source=c.side>1&&free>=9;
+            let source_size=half[0].max(half[1]);
+            let first=tasks.len();
+            if can_receiver&&(!can_source||t.half[axis]>=source_size){
+                let mut h=t.half;h[axis]*=0.5;
+                let mut left=t.center;let mut right=t.center;
+                left[axis]-=h[axis];right[axis]+=h[axis];
+                if left[axis]==right[axis]{return Err("directional receiver precision")}
+                tasks[id].kind=DirectionalTaskKind::Receiver(first,axis);
+                for center in [left,right]{tasks.push(DirectionalTask{cell:c,center,half:h,kind:DirectionalTaskKind::Pending});}
+                todo.push((first+1,depth+1));todo.push((first,depth+1));w.receiver_splits+=1;
+            }else if can_source{
+                tasks[id].kind=DirectionalTaskKind::Source(first);let side=c.side/3;
+                for y in 0..3{for x in 0..3{
+                    tasks.push(DirectionalTask{cell:SourceCell{x:c.x+x*side,y:c.y+y*side,side},..t});
+                }}
+                for j in (0..9).rev(){todo.push((first+j,depth));}w.source_splits+=1;
+            }else{return Err("directional frontier unresolved")}
+        }
+        w.retained_rows=demands.len();
+        let (resident,acquisition)=DirectionalResident::new(source,root_center,root_half,&demands,character_budget)?;
+        w.acquisition=acquisition;
+        Ok((Self{resident,tasks,view},w))
+    }
+    pub fn generation(&self)->u64{self.resident.generation()}
+    pub fn edit_texel(&mut self,x:u32,y:u32,value:Complex)->Result<DirectionalEditWork,&'static str>{
+        self.resident.edit_texel(x,y,value)
+    }
+    /// Input is in root receiver coordinates [-1,1]^2. Receiver
+    /// subdivision selects one side (right owns the common boundary);
+    /// source subdivision adds all children. Transform normalized
+    /// coordinates directly, avoiding subtraction of large world centres.
+    pub fn observe(&self,uv:[f64;2])->Result<DirectionalResult,&'static str>{
+        if !RegionalWave::valid_uv(uv){return Err("directional frontier endpoint")}
+        let mut todo=vec![(0usize,uv)];let mut visits=0;let mut terms=0;
+        let mut field=Complex::default();let mut error=0.;
+        while let Some((id,uv))=todo.pop(){
+            visits+=1;
+            match self.tasks[id].kind{
+                DirectionalTaskKind::Pending=>return Err("unresolved directional task"),
+                DirectionalTaskKind::Row(row)=>{
+                    let v=self.resident.observe(row,uv)?;
+                    field=field.add(v.field);error+=v.model_error;terms+=1;
+                },
+                DirectionalTaskKind::Source(first)=>{
+                    for j in (0..9).rev(){todo.push((first+j,uv));}
+                },
+                DirectionalTaskKind::Receiver(first,axis)=>{
+                    let mut child=uv;let right=usize::from(uv[axis]>=0.);
+                    child[axis]=2.*uv[axis]+if right==1{-1.}else{1.};
+                    todo.push((first+right,child));
+                },
+            }
+        }
+        if !field.finite()||!error.is_finite(){return Err("directional frontier output")}
+        Ok(DirectionalResult{observation:RegionalObservation{field,model_error:error,terms},support_visits:visits})
+    }
+    pub fn view(&self)->DirectionalView{self.view}
+}
+#[cfg(test)]
+mod directional_frontier_tests{
+    use super::*;
+    #[test]fn complete_source_cover_and_receiver_selection(){
+        let source=MomentSource::new(&[WaveSection::Uniform(real(1.))],0,3,0).unwrap();
+        let v=DirectionalView{center:[10.,0.],half:[0.01;2],gap:10.,wavelength:0.01,tolerance:0.001};
+        let (mut f,w)=DirectionalFrontier::new(source,[0.;2],[0.01;2],v,10000,10000).unwrap();
+        assert_eq!(w.pair_tests,1+9*w.source_splits+2*w.receiver_splits);
+        assert_eq!(w.retained_rows,1+8*w.source_splits+w.receiver_splits);
+        let uv=[0.2,-0.4];
+        let out=f.observe(uv).unwrap().observation;
+        let mut exact=Complex::default();let k=TAU/v.wavelength;
+        for y in 0..27{for x in 0..27{
+            let dx=v.center[0]+v.half[0]*uv[0]-0.01*((2.*x as f64+1.)/27.-1.);
+            let dy=v.center[1]+v.half[1]*uv[1]-0.01*((2.*y as f64+1.)/27.-1.);
+            let r=dx.hypot(dy).hypot(v.gap);
+            exact=exact.add(Complex{re:1.,im:-k*r}.mul(Complex::cis(k*r))
+                .scale(v.gap/(TAU*r*r*r)*0.0004/729.));
+        }}
+        assert!(out.field.sub(exact).power().sqrt()<=out.model_error+1e-10);
+        let before=f.generation();f.edit_texel(0,0,real(-1.)).unwrap();
+        assert_eq!(f.generation(),before+1);
+        assert!(f.observe(uv).unwrap().observation.field.sub(out.field).power()>0.);
+        let source=MomentSource::new(&[WaveSection::Uniform(real(1.))],0,3,0).unwrap();
+        assert!(DirectionalFrontier::new(source,[0.;2],[0.01;2],v,1,10000).is_err());
+    }
+}
