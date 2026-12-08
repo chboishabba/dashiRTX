@@ -4,7 +4,7 @@ Johl Brown / DASHI. Renderer and research roadmap. dashiRTX owns all native rend
 
 ## Pinned convergence
 - [dashiRTX #6](https://github.com/chboishabba/dashiRTX/pull/6) is the controlling native renderer PR; implementation in `native/`.
-- [Agda #1588](https://github.com/chboishabba/dashi_agda/pull/1588) finite visibility proof, head 2c820050de1401562a6e61de83b72eea3d69d13e.
+- [Agda #1588](https://github.com/chboishabba/dashi_agda/pull/1588) finite visibility proof, head 9642af9a53783dfbe50a3450650ac2f1868224c4.
 - [dashiRTX #5](https://github.com/chboishabba/dashiRTX/pull/5) game consumer; [#3](https://github.com/chboishabba/dashiRTX/pull/3) held-out receipt.
 - Master baseline 5290965210e2013514088fe7aaace867c1ef5983. Game-producer staging may be an interoperability reference, but renderer resource ownership and GPU submission belong here.
 
