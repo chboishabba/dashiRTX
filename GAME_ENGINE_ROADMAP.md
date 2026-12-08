@@ -1,6 +1,6 @@
 # DASHI game engine / RTX consumer boundary (2026-12-08)
 
-DASHI / Johl Brown programme. dashiRTX's existing master is an experimental Python rendering research repository, not an existing native game engine. Do not add game-rule semantics here. The native owner is SLR; Agda owns proofs. This file is the consumer roadmap.
+DASHI / Johl Brown programme. dashiRTX is the sole native game implementation owner, alongside the existing rendering experiments. Native rules and search are Rust under `crates/sl-game-kernel` and `crates/sl-sudoku`; Python and shaders are consumers only. Agda owns formal proofs; dashiCORE retains its existing compute/device backend. SLR is not a game development or build dependency. All earlier SLR references below are historical provenance, not active ownership.
 
 ## Reuse existing implementations
 - `quadtree_ultrametric_renderer.py`: QNode, subdivide, gather_leaves, node_stats; use a spatial hierarchy for display/refresh demand, not a claim that its blocks are sufficient for chess.
@@ -15,18 +15,18 @@ Chess, Sudoku, Go and rendering can share scheduling and observation transport, 
 
 ## Gates
 1. Agda source proof + exact-head kernel receipt (open).
-2. SLR native dependency-indexed replay and bounded minimax core (source work in sibling branch; native execution open).
+2. dashiRTX native dependency-indexed replay and bounded minimax core (source-written; native execution open).
 3. Actual chess adapter: legal moves, perft, full history and adjudication; Sudoku: propagation and exhaustive uniqueness; Go: rules and ko (open).
 4. Native stable frame ABI, full-vs-incremental equality and stale-frame refusal (open).
 5. RTX native client and interactive visualization, no parallel Python semantics (open).
 6. Dense/sparse matched workloads, wall time, memory, invalidation cost, equal output and visual error budgets (open).
 7. Stockfish reference, game strength and independent controls (open).
 
-Branches: `research/dashi-game-kernel-20261208` in [SLR](https://github.com/chboishabba/slr/tree/research/dashi-game-kernel-20261208) and [dashi_agda](https://github.com/chboishabba/dashi_agda/tree/research/dashi-game-kernel-20261208). No GPU run, performance claim or kernel certification from this document.
+Branches: `research/dashi-game-kernel-20261208` in [dashiRTX](https://github.com/chboishabba/dashiRTX/tree/research/dashi-game-kernel-20261208) and [dashi_agda](https://github.com/chboishabba/dashi_agda/tree/research/dashi-game-kernel-20261208). No GPU run, performance claim or kernel certification from this document.
 
 
 ## Go consumer (2026-12-08)
-Use SLR #89's Go module as sole rules/state producer. Renderer must support nonperiodic 2–19 board widths, black/white/empty, captured-stone delta and changed support, and distinguish exact liberties/area scoring from heuristic influence. Existing 8x8 mask is not a 19x19 ABI; extend via clipped/padded spatial cells with true board extent, never toroidal wrap. Same board/turn may have different legal moves due to superko: invalidate legal-move layer on history change even if geometry agrees. Reuse formal observer/pointwise reopening in Agda #1584. No renderer implementation or frame acceptance yet.
+Use the migrated dashiRTX Go module as sole rules/state producer. Renderer must support nonperiodic 2–19 board widths, black/white/empty, captured-stone delta and changed support, and distinguish exact liberties/area scoring from heuristic influence. Existing 8x8 mask is not a 19x19 ABI; extend via clipped/padded spatial cells with true board extent, never toroidal wrap. Same board/turn may have different legal moves due to superko: invalidate legal-move layer on history change even if geometry agrees. Reuse formal observer/pointwise reopening in Agda #1584. No renderer implementation or frame acceptance yet.
 
 ## Native DGF1 consumer source now committed in SLR #89
 SLR owns the codec, ordered receiver and native ASCII/quadtree display view. No duplicate rule semantics added to RTX. The frame is a full snapshot correctness baseline; sparse display update does NOT imply sparse transport or sublinear end-to-end cost.
@@ -95,3 +95,6 @@ SLR GoRaster now previews replay under exact receiver owner/predecessor/sequence
 
 ## Go multi-region tactical source continuation
 SLR #89 now admits conservative pass-alive multi-region capture cuts, independently rechecked, and DGP1 tag 2 life-aware quotient (legacy tags unchanged). A renderer may display certified retained stones and vital regions, distinguishing original region support from remaining empty residual points; do not classify omitted chains as dead or infer territory/seki. DGR2 descriptor ABI/device path unchanged. Independent finite geometry control executed; actual shader/device and fence-ticket acceptance still open.
+
+## Ownership correction and Go concrete witness continuation
+Native migration landed at 07cc40021f7d53e87c9aee5dfb25501251930818: 45 game files byte-identical to former SLR head 56509428, all 16 Sudoku files byte-identical to newer donor a4642565. Both old PRs #88/#89 closed, zero changed files; #89 cleanup cee4e0da restored base tree. Main untouched. Historical crate names retained intentionally; no duplicate renamed crate. New Go implementation exclusively here: go_witness.rs constructs two-phase attack cell arrays, exclusive signed deltas, captured closure and invader liberty paths from predecessor/successor-bound native receipts, and fixed vital-region spanning trees with all coordinate incidences. Native proof audit uses the life witness. Agda goLowerAttackList constructs GoMoveShape and exact before/after lists from GoAttackRule and unique-hit enumeration. Native tests include malformed witnesses and arbitrary chain-root vital paths; no native compile or kernel receipt. Re-executed independent first-event model (12,675 valid boards, 15,442 capture-boundary controls, 1,876 preserved legal attacks) passed. Next: concrete finite Agda rule/adjacency witness ingestion, history/D4 and DAG correspondence, native acceptance and actual device/resource receipts. No new game code in SLR.
