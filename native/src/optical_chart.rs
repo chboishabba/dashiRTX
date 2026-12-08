@@ -96,7 +96,99 @@ fn scene_map(surfaces:&[Surface])->Result<BTreeMap<u32,Surface>,&'static str>{
     for &s in surfaces{if !s.valid()||m.insert(s.id,s).is_some(){return Err("invalid or duplicate surface");}}
     Ok(m)
 }
+/// Inclusive integer screen-direction tile, pinhole at a fixed origin.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Tile{pub origin:[i64;3],pub x0:i64,pub x1:i64,pub y0:i64,pub y1:i64,pub focal:i64}
+impl Tile{
+    fn valid(self)->bool{self.x0<=self.x1&&self.y0<=self.y1&&self.focal>0&&
+        [self.x0,self.x1,self.y0,self.y1,self.focal].iter().all(|x|(-LIMIT..=LIMIT).contains(x))}
+    fn corners(self)->[[i64;3];4]{[[self.x0,self.y0,self.focal],[self.x1,self.y0,self.focal],
+        [self.x0,self.y1,self.focal],[self.x1,self.y1,self.focal]]}
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Truth{No,Mixed,Yes}
+impl Truth{
+    fn and(self,b:Self)->Self{match(self,b){(Self::No,_)|(_,Self::No)=>Self::No,
+        (Self::Yes,Self::Yes)=>Self::Yes,_=>Self::Mixed}}
+    fn not(self)->Self{match self{Self::No=>Self::Yes,Self::Yes=>Self::No,Self::Mixed=>Self::Mixed}}
+}
+#[derive(Clone,Copy)]
+struct PlaneEvent{n:i128,den:[i128;3],aperture:Truth}
+fn lin(tile:Tile,coef:[i128;3],strict:bool,w:&mut TileWork)->Truth{
+    w.affine_tests+=1;
+    let values=tile.corners().map(|d|(0..3).map(|i|coef[i]*d[i] as i128).sum::<i128>());
+    let yes=|x:i128|if strict{x>0}else{x>=0};
+    if values.iter().all(|&v|yes(v)){Truth::Yes}
+    else if values.iter().all(|&v|!yes(v)){Truth::No}else{Truth::Mixed}
+}
+fn plane_event(tile:Tile,s:Surface,w:&mut TileWork)->PlaneEvent{
+    let delta=(s.bounds.lo[s.axis]-tile.origin[s.axis]) as i128;let n=delta.abs();
+    let mut den=[0;3];den[s.axis]=delta.signum();
+    if delta==0{return PlaneEvent{n,den,aperture:Truth::No};}
+    let mut aperture=lin(tile,den,true,w);
+    for i in 0..3{
+        if aperture==Truth::No{break;}
+        let mut low=den.map(|v|v*(tile.origin[i]-s.bounds.lo[i]) as i128);low[i]+=n;
+        let mut high=den.map(|v|v*(s.bounds.hi[i]-tile.origin[i]) as i128);high[i]-=n;
+        aperture=aperture.and(lin(tile,low,false,w)).and(lin(tile,high,false,w));
+    }
+    PlaneEvent{n,den,aperture}
+}
+/// Is a strictly earlier than b (or <= when ties are allowed)?
+/// Only meaningful when both apertures hold, hence both denominators >0.
+fn before(tile:Tile,a:PlaneEvent,b:PlaneEvent,strict:bool,w:&mut TileWork)->Truth{
+    lin(tile,std::array::from_fn(|i|b.n*a.den[i]-a.n*b.den[i]),strict,w)
+}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct TileWork{pub affine_tests:u64,pub candidate_rectangles:u64,pub terminal_corner_tests:u64}
+/// Rejected = every ray rejects THIS word. Mixed needs subdivision or
+/// terminal acquisition. Visible admits every ray for this word, with an
+/// optional common exact emitter texel. No global coverage claim.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub enum TileAdmission{Rejected,Mixed,Visible{constant:Option<Hit>}}
 impl Chart{
+    /// The entire finite tile is admitted by affine halfplanes, NOT by
+    /// testing the composite predicate on four sampled pixels. Each
+    /// inequality is affine in direction; extrema occur at corners.
+    pub fn classify_tile(&self,tile:Tile)->Result<(TileAdmission,TileWork),&'static str>{
+        if !tile.valid()||!self.domain.contains(tile.origin){return Err("invalid tile domain");}
+        let mut w=TileWork::default();let mut prev=None;let mut valid=Truth::Yes;
+        let end=plane_event(tile,self.legs.last().unwrap().target,&mut w);
+        valid=valid.and(end.aperture);
+        if valid==Truth::No{return Ok((TileAdmission::Rejected,w));}
+        for (i,leg) in self.legs.iter().enumerate(){
+            let e=if i+1==self.legs.len(){end}else{plane_event(tile,leg.target,&mut w)};
+            valid=valid.and(e.aperture);
+            if let Some(p)=prev{valid=valid.and(before(tile,p,e,true,&mut w));}
+            if i+1<self.legs.len(){valid=valid.and(before(tile,e,end,true,&mut w));}
+            if valid==Truth::No{return Ok((TileAdmission::Rejected,w));}
+            for &s in leg.candidates.values(){
+                w.candidate_rectangles+=1;let b=plane_event(tile,s,&mut w);
+                let mut blocks=b.aperture;
+                if blocks==Truth::No{continue;}
+                if let Some(p)=prev{blocks=blocks.and(before(tile,p,b,true,&mut w));}
+                blocks=blocks.and(before(tile,b,e,s.id>=leg.target.id,&mut w));
+                valid=valid.and(blocks.not());
+                if valid==Truth::No{return Ok((TileAdmission::Rejected,w));}
+            }
+            prev=Some(e);
+        }
+        if valid!=Truth::Yes{return Ok((TileAdmission::Mixed,w));}
+        // Positive affine denominator over a convex tile. A linear-
+        // fractional texture coordinate is a convex combination of its
+        // corner values with denominator-weighted barycentric weights.
+        // A common half-open texel at all corners therefore covers all rays.
+        let mut constant=None;
+        for d in tile.corners(){
+            w.terminal_corner_tests+=1;
+            let r=Ray{origin:tile.origin,direction:d};
+            let t=intersect(r,self.legs.last().unwrap().target).expect("admitted terminal");
+            let h=emitter_hit(self.final_map.inverse_ray(r),self.emitter,t,self.num,self.den);
+            if let Some(ref p)=constant{if p!=&h{return Ok((TileAdmission::Visible{constant:None},w));}}
+            else{constant=Some(h);}
+        }
+        Ok((TileAdmission::Visible{constant},w))
+    }
     /// Camera domain is a closed AABB. Any admitted unfolded ray to the
     /// virtual emitter lies in the convex hull of domain and virtual emitter,
     /// hence in its bounding box. Every omitted rectangle misses that tube.
@@ -201,6 +293,26 @@ impl Chart{
 mod tests{
     use super::*;
     fn s(id:u32,axis:usize,lo:[i64;3],hi:[i64;3],material:Material)->Surface{Surface{id,axis,bounds:Box3{lo,hi},material}}
+    #[test]fn affine_tile_admission_is_not_corner_sampling(){
+        let scene=[
+            s(1,1,[-10,4,0],[10,4,20],Material::Mirror([255;3])),
+            s(2,0,[4,-10,0],[4,10,20],Material::Mirror([255;3])),
+            s(3,2,[1,-1,10],[3,1,10],Material::Emitter)];
+        let domain=Box3{lo:[-1,-1,-1],hi:[1,1,1]};let(c,_)=Chart::compile(&scene,&[1,2],3,domain).unwrap();
+        let mut admitted=0;
+        for x in -12..=12{for y in -12..=12{for size in 0..=4{
+            let t=Tile{origin:[0;3],x0:x,x1:x+size,y0:y,y1:y+size,focal:10};
+            let(a,_)=c.classify_tile(t).unwrap();
+            for dx in t.x0..=t.x1{for dy in t.y0..=t.y1{
+                let h=c.query(Ray{origin:t.origin,direction:[dx,dy,t.focal]}).unwrap().0;
+                match &a{TileAdmission::Rejected=>assert!(h.is_none()),
+                    TileAdmission::Mixed=>{},TileAdmission::Visible{constant}=>{
+                        admitted+=1;assert!(h.is_some());if let Some(v)=constant{assert_eq!(h.as_ref(),Some(v));}
+                    }}
+            }}
+        }}}
+        assert!(admitted>0);
+    }
     #[test]fn actual_double_reflection_and_dynamic_blocker(){
         let mut scene=vec![
             s(1,1,[-10,4,0],[10,4,20],Material::Mirror([255,200,255])),
