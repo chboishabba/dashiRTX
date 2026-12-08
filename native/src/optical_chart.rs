@@ -597,6 +597,9 @@ impl SourceTexture {
     pub fn edit_texel(&mut self,x:u32,y:u32,rgb:[u8;3])->Result<usize,&'static str>{
         let (old,_)=self.sum(SourceCell{x,y,side:1})?;
         if old==rgb.map(|v|v as u128){return Ok(0)}
+        self.edit_known_changed(x,y,rgb)
+    }
+    fn edit_known_changed(&mut self,x:u32,y:u32,rgb:[u8;3])->Result<usize,&'static str>{
         if self.sections.len()+self.depth as usize+1>TEXTURE_CAP{return Err("texture capacity")}
         let generation=self.generation.checked_add(1).ok_or("texture generation")?;
         let before=self.sections.len();
@@ -674,7 +677,7 @@ impl<'a> SourceResident<'a>{
             }
             side*=3;
         }
-        w.new_nodes=self.texture.edit_texel(x,y,rgb)?;
+        w.new_nodes=self.texture.edit_known_changed(x,y,rgb)?;
         w.affected_endpoints=staged.len();
         for (i,v) in staged{self.rows[i].numerator=v;}
         Ok(w)
