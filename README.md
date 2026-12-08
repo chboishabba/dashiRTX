@@ -59,4 +59,13 @@ Run:
 - `Branch · Engine Sound Simulation Methods.pdf`: additional domain notes (not currently wired to code).
 
 ## Notes
-There is no package/build system yet. Keep new scripts self‑contained, prefer deterministic outputs, and write new figures into `outputs_pda/` or with descriptive filenames in the root.
+The Python experiments remain standalone; the native renderer has its own Cargo package. Keep new scripts self‑contained, prefer deterministic outputs, and write new figures into `outputs_pda/` or with descriptive filenames in the root.
+
+## Native renderer
+The Rust implementation is owned by this repository in [`native/`](native/README.md), independent of SLR. See [`RTX_P0_ROADMAP.md`](RTX_P0_ROADMAP.md) for the controlling geometry-first implementation roadmap and proof links. The native source includes primary visibility, persistent frame deltas, tile incidence, and virtual radix geometry. Native and GPU acceptance are still pending.
+
+```sh
+cargo test --release --manifest-path native/Cargo.toml
+cargo run --release --manifest-path native/Cargo.toml --example acceptance
+cargo run --release --manifest-path native/Cargo.toml --example virtual_acceptance
+```

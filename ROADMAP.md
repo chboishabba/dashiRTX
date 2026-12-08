@@ -19,3 +19,6 @@
 - GPU kernel for block traversal + rendering.
 - Operator learning integrated into the main pipeline (K(x, view) as primary invariant).
 - Metric‑aware contraction diagnostics in training visualizations.
+
+## Native P0 ownership and continuation
+The original experiments above remain the historical research baseline. The controlling native geometry-first roadmap is [RTX_P0_ROADMAP.md](RTX_P0_ROADMAP.md). All native renderer and GPU work belongs in dashiRTX (`native/`), not SLR; proof ownership remains in dashi_agda. The standalone Rust crate and acceptance examples are source-written, not GPU-qualified.
