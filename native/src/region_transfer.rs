@@ -958,3 +958,22 @@ mod receiver_envelope_tests{
         let v=x.publish();assert!(!v.tolerance_met);assert!(v.work.envelope_conflicts>0);
     }
 }
+
+
+#[cfg(test)]
+mod receiver_admission_tests{
+    use super::*;
+    use crate::optical_chart::TextureNode;
+    #[test]fn local_quota_excess_does_not_force_global_refinement(){
+        let p=Rect{lo:[0,0],hi:[7,0]};let s=Rect{lo:[-3,-3],hi:[0,0]};
+        let r=Region::new(p,s,10,vec![]).unwrap();
+        let nodes=[TextureNode::Uniform([0;3]),TextureNode::Uniform([255;3]),
+            TextureNode::Branch([1,0,0,0,0,0,0,0,0])];
+        let t=SourceTexture::new(1,1,&nodes,2).unwrap();
+        let(mut x,_)=JointResident::new(r,t,SCALE/2,50).unwrap();
+        assert!(x.pending_refinement()>0);assert!(x.publish().tolerance_met);
+        let old=x.pair_count();let w=x.refine(100).unwrap();
+        assert!(w.already_admitted);assert_eq!(w.new_pair_tests,0);
+        assert_eq!(x.pair_count(),old);assert!(x.publish().tolerance_met);
+    }
+}
