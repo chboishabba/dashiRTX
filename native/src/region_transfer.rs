@@ -694,6 +694,7 @@ pub struct RefineWork {
     pub pending_refinable:usize,pub retained_pairs:usize,pub support_nodes:usize,
     pub snapshot_nodes:usize,pub snapshot_patches:usize,pub envelope_checks:usize,
     pub envelope_conflicts:usize,pub already_admitted:bool,
+    pub admitted_candidates_skipped:usize,pub admission_fold_nodes:usize,
 }
 impl JointResident {
     fn allowance(&self,c:SourceCell)->i128{
@@ -721,6 +722,7 @@ impl JointResident {
     pub fn refine(&mut self,max_pairs:usize)->Result<RefineWork,&'static str>{
         if max_pairs==0||max_pairs>1_000_000{return Err("joint budget")}
         let mut w=RefineWork::default();let mut deferred=Vec::new();
+        let mut admitted_nodes=Vec::new();
         if self.cut.support.len()<max_pairs&&!self.dirty.is_empty(){
             let revision=[self.texture.generation(),self.geometry_generation];
             let mut measure=JointWork::default();
@@ -733,11 +735,27 @@ impl JointResident {
                 w.pending_refinable=self.dirty.len();w.retained_pairs=self.cut.pairs.len();
                 w.support_nodes=self.cut.support.len();return Ok(w)
             }
-            for (id,rgb,_) in leaves{self.cut.nodes[id].envelope=Some(ReceiverEnvelope{revision,rgb});}
+            admitted_nodes=vec![false;self.cut.nodes.len()];
+            for (id,rgb,_) in leaves{
+                admitted_nodes[id]=rgb_width(rgb)<=self.tolerance;
+                self.cut.nodes[id].envelope=Some(ReceiverEnvelope{revision,rgb});
+            }
+            // Parent nodes precede their children in the append-only tree.
+            // Mark a receiver region admitted iff every current leaf in it
+            // is admitted. Its same-revision envelopes remain valid for
+            // the whole round, even if another region is refined.
+            for id in (0..self.cut.nodes.len()).rev(){
+                if let Some(k)=self.cut.nodes[id].children{admitted_nodes[id]=admitted_nodes[k[0]]&&admitted_nodes[k[1]];}
+                w.admission_fold_nodes+=1;
+            }
         }
         while self.cut.support.len()<max_pairs{
             let Some(id)=self.dirty.pop_first()else{break};
             w.candidates+=1;
+            let receiver=self.cut.pairs[id].receiver;
+            if admitted_nodes.get(receiver).copied().unwrap_or(false){
+                w.admitted_candidates_skipped+=1;deferred.push(id);continue
+            }
             let free=max_pairs-self.cut.support.len();
             match self.split_retained(id,free,&mut w){
                 Ok(true)=>{},
@@ -886,5 +904,57 @@ mod refinement_rounding_tests{
         assert_eq!(receipt.work.envelope_conflicts,0);
         assert!(!receipt.tolerance_met);
         assert_eq!(resident.pending_refinement(),0);
+    }
+}
+
+
+#[cfg(test)]
+mod receiver_envelope_tests{
+    use super::*;
+    use crate::optical_chart::TextureNode;
+    #[test]fn literal_rounding_envelope_rejects_both_stale_revisions(){
+        let p=Rect{lo:[0,0],hi:[0,0]};let s=Rect{lo:[0,0],hi:[3,3]};
+        let r=Region::new(p,s,2_000_000,vec![]).unwrap();
+        let t=SourceTexture::new(1,1,&[TextureNode::Uniform([1;3])],0).unwrap();
+        let(mut x,_)=JointResident::new(r,t,0,1).unwrap();
+        x.refine(10).unwrap();
+        assert_eq!(x.publish().patches[0].rgb,[Bound{lo:2,hi:3};3]);
+        x.edit_texel(0,0,[255;3]).unwrap();
+        let v=x.publish();assert_eq!(v.work.envelope_checks,0);
+        assert_eq!(v.patches[0].rgb,[Bound{lo:0,hi:263};3]);
+        assert_eq!(v.work.envelope_conflicts,0);
+        // Independent geometry-only edit on a fresh unchanged-source owner.
+        let r=Region::new(p,s,2_000_000,vec![]).unwrap();
+        let t=SourceTexture::new(1,1,&[TextureNode::Uniform([1;3])],0).unwrap();
+        let(mut y,_)=JointResident::new(r,t,0,1).unwrap();
+        y.refine(10).unwrap();
+        y.edit_blocker(0,Some(Blocker{z:1_000_000,rect:Rect{lo:[-1,-1],hi:[3,3]}})).unwrap();
+        assert_eq!(y.publish().patches[0].rgb,zero_rgb());
+        assert_eq!(y.publish().work.envelope_checks,0);
+        assert!(y.publish().tolerance_met);
+    }
+    #[test]fn nested_refinement_monotone_on_same_revision(){
+        let p=Rect{lo:[0,0],hi:[15,3]};let s=Rect{lo:[0,0],hi:[9,9]};
+        let r=Region::new(p,s,20,vec![]).unwrap();
+        let t=SourceTexture::new(1,2,&[TextureNode::Uniform([255;3])],0).unwrap();
+        let(mut x,_)=JointResident::new(r,t,0,1).unwrap();
+        for budget in [3,12,32,70,200]{
+            let old=x.publish();
+            x.refine(budget).unwrap();
+            let new=x.publish();assert_eq!(new.work.envelope_conflicts,0);
+            for q in new.patches{
+                let a=old.patches.iter().find(|a|(0..2).all(|k|
+                    a.receiver.lo[k]<=q.receiver.lo[k]&&q.receiver.hi[k]<=a.receiver.hi[k])).unwrap();
+                for k in 0..3{assert!(a.rgb[k].lo<=q.rgb[k].lo&&q.rgb[k].hi<=a.rgb[k].hi);}
+            }
+        }
+    }
+    #[test]fn conflicting_envelope_refuses_admission(){
+        let p=Rect{lo:[0,0],hi:[0,0]};let s=Rect{lo:[0,0],hi:[3,3]};
+        let r=Region::new(p,s,20,vec![]).unwrap();
+        let t=SourceTexture::new(1,1,&[TextureNode::Uniform([0;3])],0).unwrap();
+        let(mut x,_)=JointResident::new(r,t,0,1).unwrap();
+        x.cut.nodes[0].envelope=Some(ReceiverEnvelope{revision:[0,0],rgb:[Bound{lo:1,hi:1};3]});
+        let v=x.publish();assert!(!v.tolerance_met);assert!(v.work.envelope_conflicts>0);
     }
 }
