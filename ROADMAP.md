@@ -24,3 +24,6 @@
 The original experiments above remain the historical research baseline. The controlling native geometry-first roadmap is [RTX_P0_ROADMAP.md](RTX_P0_ROADMAP.md). All native renderer and GPU work belongs in dashiRTX (`native/`), not SLR; proof ownership remains in dashi_agda. The standalone Rust crate and acceptance examples are source-written, not GPU-qualified.
 
 The active P0 now includes retained world-space K and causal signed residual charts, not only geometry. See [native/TRANSPORT_PROOF.md](native/TRANSPORT_PROOF.md) and the updated controlling roadmap for the concrete finite-model implementation and remaining physical/GPU cuts.
+
+## Superseding research direction
+Geometry-derived transport representation is the controlling P0, not diffuse-site expansion. See [PRIOR_ART.md](PRIOR_ART.md) and [RTX_P0_ROADMAP.md](RTX_P0_ROADMAP.md) for attributed sources, executed finite controls and remaining obligations.

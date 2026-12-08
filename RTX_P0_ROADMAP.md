@@ -1,3 +1,8 @@
+# Controlling P0 correction — geometric transport representation (2026-12-08)
+
+This section supersedes earlier geometry-first / diffuse-site / codec prioritization below. The original research objective is reusable geometry-derived transport under declared observer queries. NeRF and splats are strong evidence of the power of representations, not proof of arbitrary relighting or DASHI superiority. All established methods are credited and mathematically reconciled in [PRIOR_ART.md](PRIOR_ART.md). Native dashiRTX now owns exact finite mirror-word compilation, affine tile aperture admission and texture-only refinement, scalar transfer monomial grouping, and ordered radiance-block composition. Proof owner [dashi_agda #1588](https://github.com/chboishabba/dashi_agda/pull/1588), head b28aa82a56e8a67ce4a2c1c3a5c697b708ec71bc. See P0-A–D in PRIOR_ART.md for exact unpaid obligations. Do not expand the old Q16/codec lane before testing actual geometry-derived light transport and coverage. Run local native optical example only after source/proof acceptance; no CI. All renderer code remains dashiRTX. No source changes to SLR.
+
+## Historical P0 ledger (retained for provenance)
 # dashiRTX — super-cheap light transport P0 (2026-12-08)
 
 Johl Brown / DASHI. Renderer and research roadmap. dashiRTX owns all native rendering code, GPU execution, tests and benchmarks; dashi_agda owns proofs. SLR is not a renderer owner or dependency. No new Python rendering semantics. Keep legacy Python scripts as research/training oracles.
