@@ -1,0 +1,21 @@
+#version 450
+// DGR1 tile descriptor receiver. All game semantics owned by native SLR.
+// On checkpoint dirty mask is all ones; later dispatches preserve other pixels.
+layout(local_size_x=64) in;
+layout(std430,binding=0) readonly buffer Input { uint data[]; };
+layout(std430,binding=1) buffer Image { uint pixels[]; };
+void main(){
+    uint p=gl_GlobalInvocationID.x;
+    if(p>=16384u)return;
+    uint x=p%128u,y=p/128u;
+    uint tile=(7u-y/16u)*8u+x/16u;
+    if((data[tile/32u] & (1u<<(tile%32u)))==0u)return;
+    uint start=2u+4u*tile;
+    uint dx=x%16u,dy=y%16u;
+    uint color=data[start];
+    if(dx>=3u&&dx<13u&&dy>=1u&&dy<15u){
+        uint bit=((dy-1u)/2u)*5u+4u-(dx-3u)/2u;
+        if((data[start+2u+bit/32u] & (1u<<(bit%32u)))!=0u)color=data[start+1u];
+    }
+    pixels[p]=color;
+}
