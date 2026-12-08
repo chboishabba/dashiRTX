@@ -10,6 +10,7 @@ pub mod operator_chart;
 pub mod wave_chart;
 pub mod angular_spectrum;
 pub mod region_transfer;
+pub mod restir_lod;
 mod tile_index;
 
 const MAX: i64 = 1_000_000;
