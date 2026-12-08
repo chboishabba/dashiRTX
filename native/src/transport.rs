@@ -26,9 +26,12 @@ pub struct Work{
     pub scene_records:u64,pub link_support_tests:u64,pub segment_tests:u64,
     pub reopened_links:u64,pub changed_links:u64,pub rows:u64,pub weighted_edges:u64,
     pub reverse_edges:u64,pub changed_cells:u64,
+    pub bound_cells:u64,pub copied_cells:u64,
 }
 #[derive(Clone,Copy)]
 struct Edge{from:usize,to:usize,weight:[u16;3],visible:bool}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct Refinement{pub work:Work,pub bounces:usize,pub bound:u64,pub admitted:bool,pub fixed_point:bool}
 fn v(p:[i64;3])->[i128;3]{p.map(|x|x as i128)}
 fn valid_point(p:[i64;3])->bool{p.iter().all(|x|(-MAX..=MAX).contains(x))}
 /// Conservative segment bounding box overlap; inclusive at boundaries.
@@ -249,11 +252,74 @@ impl Kernel{
     /// quantized-weight discrete graph, in radiance units. Not a physical
     /// scene-discretization bound. Row bound uses all links, even blocked.
     pub fn infinite_model_error_bound(&self)->u64{
-        if self.q==0{return 0;}
+        self.bound(&mut Work::default()).0
+    }
+    // Independent a priori geometric tail plus accumulated floor bound,
+    // tightened by the actual adjacent-layer residual (Banach posterior).
+    fn bound(&self,w:&mut Work)->(u64,bool){
+        let n=self.sites.len() as u64;
+        w.bound_cells+=n;
         let e=self.sites.iter().flat_map(|s|s.emission).max().unwrap_or(0) as u64;
+        if self.q==0||e==0{return (0,true);}
         let mut tail=ceil_div(e*SCALE,SCALE-self.q);
         for _ in 0..self.levels.len(){tail=ceil_div(tail*self.q,SCALE);}
-        tail+ceil_div(SCALE,SCALE-self.q)
+        let mut bound=tail+if self.levels.len()==1{0}else{ceil_div(SCALE,SCALE-self.q)};
+        if self.levels.len()==1{return (bound,false);}
+        w.bound_cells+=n*2;
+        let last=self.levels.last().unwrap();let prev=&self.levels[self.levels.len()-2];
+        let delta=last.iter().zip(prev).flat_map(|(a,b)|(0..3).map(move |c|a[c].abs_diff(b[c]) as u64)).max().unwrap_or(0);
+        // ||F(x_n)-x_n|| <= q ||x_n-x_(n-1)|| + 1 (units);
+        // divide by 1-q. q here is stored scaled by SCALE.
+        let posterior=ceil_div(self.q*delta+SCALE,SCALE-self.q);
+        bound=bound.min(posterior);
+        (bound,delta==0)
+    }
+    /// Coarse-first bounce acquisition. Budget is paid row evaluations,
+    /// not time, allocations or edge work. Copy and bound scans are counted
+    /// separately. Only a whole new layer can be published. If quantization
+    /// reaches a fixed point above epsilon, refuse rather than promise more
+    /// iterations will help. The bound is for the same discrete graph.
+    pub fn refine_to_error(&mut self,epsilon:u64,max_bounces:u8,row_budget:u64)->Result<Refinement,&'static str>{
+        if max_bounces>32||(max_bounces as usize)<self.bounces(){return Err("invalid refinement limit");}
+        let original=self.bounces();let mut w=Work::default();
+        let(mut bound,mut fixed)=self.bound(&mut w);
+        let mut next_revision=None;
+        while bound>epsilon&&!fixed&&self.bounces()<max_bounces as usize{
+            let level=self.levels.len();let mut dirty=BTreeSet::new();
+            if level==1{
+                dirty.extend((0..self.sites.len()).filter(|&i|!self.incoming[i].is_empty()));
+            }else{
+                let prev=&self.levels[level-2];let last=&self.levels[level-1];
+                w.bound_cells+=(self.sites.len()*2) as u64;
+                for i in 0..self.sites.len(){if last[i]!=prev[i]{
+                    for &j in &self.outgoing[i]{
+                        w.reverse_edges+=1;let e=self.edges[j];if e.visible{dirty.insert(e.to);}
+                    }
+                }}
+            }
+            if dirty.len() as u64>row_budget-w.rows{break;}
+            if next_revision.is_none(){next_revision=Some(self.revision.checked_add(1).ok_or("kernel revision exhausted")?);}
+            let mut next=self.levels.last().unwrap().clone();w.copied_cells+=next.len() as u64;
+            for i in dirty{
+                let value=self.row(level,i,&mut w);
+                if next[i]!=value{next[i]=value;w.changed_cells+=1;}
+            }
+            self.levels.push(next);(bound,fixed)=self.bound(&mut w);
+        }
+        if let Some(revision)=next_revision{
+            let before=&self.levels[original];let after=self.levels.last().unwrap();
+            w.bound_cells+=(before.len()*2) as u64;
+            self.changed_final=before.iter().zip(after).enumerate().filter_map(|(i,(a,b))|(a!=b).then_some(i)).collect();
+            self.revision=revision;
+        }
+        Ok(Refinement{work:w,bounces:self.bounces(),bound,admitted:bound<=epsilon,fixed_point:fixed})
+    }
+    /// Quantized display of an admitted discrete model. Finite target is
+    /// still available via present(); a failed infinite-model budget is not
+    /// silently promoted to a qualified physical output.
+    pub fn present_bounded(&self,frame:&Frame,bg:[u8;3],epsilon:u64)->Result<Vec<LitSample>,&'static str>{
+        if self.infinite_model_error_bound()>epsilon{return Err("transport error budget unresolved");}
+        self.present(frame,bg)
     }
     /// Dense explicit presentation; one site per observed object ID.
     /// Unbound hits remain Unknown, not black. No geometric shading per
@@ -411,6 +477,19 @@ mod tests{
         assert_eq!(v.samples(),k.present(&f,[0;3]).unwrap().as_slice());
         k.set_emissions(&[(1,[50000;3])]).unwrap();k.set_emissions(&[(1,[40000;3])]).unwrap();
         assert!(v.apply(&f,&k).is_err());
+    }
+    #[test]fn refine_budget_and_sparse_layers_match_fixed_depth(){
+        let f=frame();let s=sites();let mut l=links();
+        l.push(Link{from:3,to:1,weight:[16384;3]});
+        let(mut k,_)=Kernel::new(&f,s.clone(),&l,0).unwrap();
+        let before=k.revision();
+        let refused=k.refine_to_error(0,12,0).unwrap();
+        assert!(!refused.admitted);assert_eq!(k.revision(),before);assert_eq!(k.bounces(),0);
+        let report=k.refine_to_error(20,12,1000).unwrap();
+        assert!(report.admitted);assert!(report.bounces>0);
+        let fresh=Kernel::new(&f,s,&l,report.bounces as u8).unwrap().0;
+        assert_eq!(k.levels,fresh.levels);
+        assert!(k.present_bounded(&f,[0;3],report.bound).is_ok());
     }
     #[test]fn patch_quadrature_and_contraction(){
         let f=frame();
