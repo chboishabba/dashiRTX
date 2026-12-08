@@ -94,10 +94,7 @@ pub fn encode(x:&[u8],generation:u64,refs:&[Reference<'_>])->Result<(Vec<u8>,Met
 /// Only admitted lit samples can enter a lossless presentation chart.
 /// Unknown is not silently replaced with black or a predicted value.
 pub fn encode_lit(x:&[LitSample],generation:u64,refs:&[Reference<'_>])->Result<(Vec<u8>,Meter),&'static str>{
-    if x.len()>MAX_BYTES/3{return Err("pixel capacity");}
-    let mut bytes=Vec::with_capacity(x.len()*3);
-    for s in x{match s{LitSample::Known(rgb)=>bytes.extend_from_slice(rgb),LitSample::Unknown=>return Err("unresolved lit observer")}}
-    encode(&bytes,generation,refs)
+    encode(&lit_bytes(x)?,generation,refs)
 }
 struct Reader<'a>{bytes:&'a[u8],pos:usize}
 impl<'a> Reader<'a>{
@@ -156,6 +153,90 @@ pub fn decode(packet:&[u8],refs:&[Reference<'_>])->Result<(u64,Vec<u8>),&'static
     }
     if r.pos!=packet.len(){return Err("trailing packet bytes");}Ok((generation,out))
 }
+/// Image chart with optional causal integer translation predictor.
+/// The shift is a hypothesis supplied by primary geometry or the caller;
+/// exact residual replay remains authoritative even when it is wrong.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct ImageShape{pub width:u16,pub height:u16}
+impl ImageShape{
+    fn len(self)->Result<usize,&'static str>{
+        if self.width==0||self.height==0||self.width>4096||self.height>4096{return Err("invalid image extent");}
+        Ok(self.width as usize*self.height as usize*3)
+    }
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Shift{pub dx:i16,pub dy:i16,pub fill:[u8;3]}
+#[derive(Clone,Debug,Default)]
+pub struct ImageMeter{
+    pub warped:bool,pub predictor_bytes:u64,pub reference_trials:u64,pub trit_trials:u64,
+    pub packet_bytes:u64,pub selected:Meter,
+}
+fn shifted(p:&[u8],shape:ImageShape,s:Shift)->Vec<u8>{
+    let w=shape.width as i32;let h=shape.height as i32;
+    let mut out=Vec::with_capacity(p.len());
+    for y in 0..h{for x in 0..w{
+        let sx=x-s.dx as i32;let sy=y-s.dy as i32;
+        if sx>=0&&sy>=0&&sx<w&&sy<h{
+            let i=((sy*w+sx)*3) as usize;out.extend_from_slice(&p[i..i+3]);
+        }else{out.extend_from_slice(&s.fill);}
+    }}out
+}
+/// Header side information is paid: shape, chart mode, shift and fill.
+/// Compare both complete packet lengths; no oracle or free warp. This
+/// implementation materializes one full predictor and scans the input;
+/// predictor bytes and all chart trials are reported, not hidden.
+pub fn encode_image(x:&[u8],shape:ImageShape,generation:u64,reference:Option<Reference<'_>>,
+    shift:Option<Shift>)->Result<(Vec<u8>,ImageMeter),&'static str>{
+    if x.len()!=shape.len()?{return Err("image length mismatch");}
+    let refs:Vec<_>=reference.into_iter().collect();
+    let (mut chosen,mut selected)=encode(x,generation,&refs)?;
+    let mut m=ImageMeter{reference_trials:selected.reference_trials,trit_trials:selected.trit_trials,..ImageMeter::default()};
+    let mut selected_shift=None;
+    if let (Some(p),Some(s))=(reference,shift){
+        if s.dx!=0||s.dy!=0{
+            let pred=shifted(p.bytes,shape,s);m.predictor_bytes=pred.len() as u64;
+            let (candidate,cost)=encode(x,generation,&[Reference{generation:p.generation,bytes:&pred}])?;
+            m.reference_trials+=cost.reference_trials;m.trit_trials+=cost.trit_trials;
+            if candidate.len()+7<chosen.len(){chosen=candidate;selected=cost;selected_shift=Some(s);}
+        }
+    }
+    let mut out=b"DRW1".to_vec();
+    out.extend_from_slice(&shape.width.to_le_bytes());out.extend_from_slice(&shape.height.to_le_bytes());
+    if let Some(s)=selected_shift{
+        out.push(1);out.extend_from_slice(&s.dx.to_le_bytes());out.extend_from_slice(&s.dy.to_le_bytes());
+        out.extend_from_slice(&s.fill);m.warped=true;
+    }else{out.push(0);}
+    out.extend_from_slice(&chosen);m.packet_bytes=out.len() as u64;m.selected=selected;Ok((out,m))
+}
+pub fn decode_image(packet:&[u8],reference:Option<Reference<'_>>)->Result<(ImageShape,u64,Vec<u8>),&'static str>{
+    let mut r=Reader{bytes:packet,pos:0};
+    if r.take(4)?!=b"DRW1"{return Err("invalid image chart magic");}
+    let shape=ImageShape{width:u16::from_le_bytes(r.take(2)?.try_into().unwrap()),
+        height:u16::from_le_bytes(r.take(2)?.try_into().unwrap())};
+    let n=shape.len()?;
+    if reference.is_some_and(|p|p.bytes.len()!=n){return Err("reference shape mismatch");}
+    let (generation,bytes)=match r.byte()?{
+        0=>decode(&packet[r.pos..],&reference.into_iter().collect::<Vec<_>>())?,
+        1=>{
+            let dx=i16::from_le_bytes(r.take(2)?.try_into().unwrap());
+            let dy=i16::from_le_bytes(r.take(2)?.try_into().unwrap());
+            let fill=r.take(3)?.try_into().unwrap();
+            let p=reference.ok_or("missing warp reference")?;
+            let pred=shifted(p.bytes,shape,Shift{dx,dy,fill});
+            decode(&packet[r.pos..],&[Reference{generation:p.generation,bytes:&pred}])?
+        }
+        _=>return Err("reserved image chart"),
+    };
+    if bytes.len()!=n{return Err("decoded image extent mismatch");}
+    Ok((shape,generation,bytes))
+}
+pub fn lit_bytes(samples:&[LitSample])->Result<Vec<u8>,&'static str>{
+    if samples.len()>MAX_BYTES/3{return Err("pixel capacity");}
+    let mut out=Vec::with_capacity(samples.len()*3);
+    for s in samples{match s{LitSample::Known(rgb)=>out.extend_from_slice(rgb),LitSample::Unknown=>return Err("unresolved lit observer")}}
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -177,6 +258,19 @@ mod tests{
         for n in 0..packet.len(){assert!(decode(&packet[..n],&refs).is_err());}
         let (raw,_)=encode(&b,2,&[]).unwrap();assert!(packet.len()<raw.len());
         assert_eq!(decode(&raw,&refs).unwrap(),(2,b));
+    }
+    #[test]fn causal_warp_pays_side_info_and_wrong_warp_is_harmless(){
+        let shape=ImageShape{width:37,height:23};
+        let a=(0..shape.len().unwrap()).map(|i|((i*73+i/9*19)%256) as u8).collect::<Vec<_>>();
+        let ref0=Reference{generation:1,bytes:&a};
+        let shift=Shift{dx:-3,dy:2,fill:[7,11,13]};
+        let b=shifted(&a,shape,shift);
+        let (packet,m)=encode_image(&b,shape,2,Some(ref0),Some(shift)).unwrap();
+        assert!(m.warped);assert_eq!(decode_image(&packet,Some(ref0)).unwrap(),(shape,2,b.clone()));
+        let (plain,_)=encode_image(&b,shape,2,Some(ref0),None).unwrap();assert!(packet.len()<plain.len());
+        let (wrong,_)=encode_image(&b,shape,2,Some(ref0),Some(Shift{dx:9,dy:-4,fill:[0;3]})).unwrap();
+        assert_eq!(decode_image(&wrong,Some(ref0)).unwrap(),(shape,2,b));
+        assert!(decode_image(&packet,None).is_err());
     }
     #[test]fn multiple_references_and_odd_tail(){
         let a=vec![10u8;129];let b=vec![20u8;129];let mut x=a.clone();x[64..].copy_from_slice(&b[64..]);
