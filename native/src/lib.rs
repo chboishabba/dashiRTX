@@ -5,6 +5,7 @@ use std::collections::{BTreeMap,BTreeSet};
 pub mod virtual_geometry;
 pub mod transport;
 pub mod charts;
+pub mod optical_chart;
 mod tile_index;
 
 const MAX: i64 = 1_000_000;
