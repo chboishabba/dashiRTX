@@ -516,3 +516,191 @@ mod footprint_tests {
         assert_eq!(v.summaries,1);assert_eq!(v.numerator.map(|x|x/v.denominator),[1;3]);
     }
 }
+
+
+// Source-owned radix sections: the same backward-only grammar pattern as
+// virtual_geometry, specialized to rank-2 exact RGB area sums. A uniform
+// section can stand for any number of finer texels; a branch is a 3x3 cover.
+// No dense texture or rendered reference required for procedural DAG input.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum TextureNode { Uniform([u8;3]), Branch([usize;9]) }
+#[derive(Clone,Copy)]
+struct TextureSection {node:TextureNode,height:u8,sum:[u128;3]}
+const TEXTURE_CAP:usize=1_000_000;
+pub struct SourceTexture {
+    emitter:u32,depth:u8,root:usize,sections:Vec<TextureSection>,generation:u64,
+}
+impl SourceTexture {
+    fn section(nodes:&[TextureSection],node:TextureNode)->Result<TextureSection,&'static str>{
+        match node{
+            TextureNode::Uniform(rgb)=>Ok(TextureSection{node,height:0,sum:rgb.map(|x|x as u128)}),
+            TextureNode::Branch(cs)=>{
+                if cs.iter().any(|&i|i>=nodes.len()){return Err("forward texture edge")}
+                let h=1+cs.iter().map(|&i|nodes[i].height).max().unwrap();
+                if h>12{return Err("texture height")}
+                let mut sum=[0;3];
+                for i in cs{
+                    let s=nodes[i];let scale=9u128.pow((h-1-s.height) as u32);
+                    for k in 0..3{sum[k]+=s.sum[k]*scale;}
+                }
+                Ok(TextureSection{node,height:h,sum})
+            }
+        }
+    }
+    pub fn new(emitter:u32,depth:u8,nodes:&[TextureNode],root:usize)->Result<Self,&'static str>{
+        if depth>12||nodes.is_empty()||nodes.len()>TEXTURE_CAP||root>=nodes.len(){return Err("texture domain")}
+        let mut sections=Vec::with_capacity(nodes.len());
+        for &node in nodes{sections.push(Self::section(&sections,node)?);}
+        if sections[root].height>depth{return Err("texture placement depth")}
+        Ok(Self{emitter,depth,root,sections,generation:0})
+    }
+    pub fn generation(&self)->u64{self.generation}
+    pub fn node_count(&self)->usize{self.sections.len()}
+    pub fn depth(&self)->u8{self.depth}
+    /// Exact cell sum, with actual address traversal count. A shared node
+    /// stores its normalized section once, independently of its placement.
+    pub fn sum(&self,c:SourceCell)->Result<([u128;3],usize),&'static str>{
+        let span=3u32.pow(self.depth as u32);
+        if c.side==0||c.side>span||c.x% c.side!=0||c.y%c.side!=0||
+            c.x>span-c.side||c.y>span-c.side{return Err("texture cell")}
+        let h=(0..=self.depth).find(|&h|3u32.pow(h as u32)==c.side).ok_or("texture radix")?;
+        let mut id=self.root;let mut side=span;let mut x=c.x;let mut y=c.y;let mut visits=0;
+        loop{
+            visits+=1;let s=self.sections[id];
+            if side==c.side{
+                return Ok((s.sum.map(|v|v*9u128.pow((h-s.height) as u32)),visits))
+            }
+            match s.node{
+                TextureNode::Uniform(rgb)=>return Ok((rgb.map(|v|v as u128*c.side as u128*c.side as u128),visits)),
+                TextureNode::Branch(cs)=>{side/=3;id=cs[((y/side)*3+x/side) as usize];x%=side;y%=side;}
+            }
+        }
+    }
+    fn append(&mut self,node:TextureNode)->usize{
+        // Private producer: caller preflights capacity, admitted depth;
+        // all branch children refer to earlier, valid sections.
+        let s=Self::section(&self.sections,node).expect("valid edited section");
+        let i=self.sections.len();self.sections.push(s);i
+    }
+    fn replace(&mut self,id:usize,side:u32,x:u32,y:u32,new_id:usize)->usize{
+        if side==1{return new_id}
+        let mut cs=match self.sections[id].node{
+            TextureNode::Uniform(_)=>[id;9],TextureNode::Branch(cs)=>cs
+        };
+        let s=side/3;let j=((y/s)*3+x/s) as usize;
+        cs[j]=self.replace(cs[j],s,x%s,y%s,new_id);
+        if cs.iter().all(|&v|v==cs[0])&&matches!(self.sections[cs[0]].node,TextureNode::Uniform(_)){cs[0]}
+        else{self.append(TextureNode::Branch(cs))}
+    }
+    /// Edit one placed leaf, not every instance of its shared grammar node.
+    /// Copy only the selected prefix, retaining the remaining DAG.
+    pub fn edit_texel(&mut self,x:u32,y:u32,rgb:[u8;3])->Result<usize,&'static str>{
+        let (old,_)=self.sum(SourceCell{x,y,side:1})?;
+        if old==rgb.map(|v|v as u128){return Ok(0)}
+        if self.sections.len()+self.depth as usize+1>TEXTURE_CAP{return Err("texture capacity")}
+        let generation=self.generation.checked_add(1).ok_or("texture generation")?;
+        let before=self.sections.len();
+        let leaf=self.append(TextureNode::Uniform(rgb));
+        self.root=self.replace(self.root,3u32.pow(self.depth as u32),x,y,leaf);
+        self.generation=generation;Ok(self.sections.len()-before)
+    }
+}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct SourceBatchWork {
+    pub geometry:TileWork,pub cover_tests:usize,pub references:usize,
+    pub unique_cells:usize,pub source_node_visits:usize,
+}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct SourceEditWork {
+    pub new_nodes:usize,pub incidence_lookups:usize,pub old_source_visits:usize,
+    pub affected_endpoints:usize,
+}
+/// A resident fixed-chart batch. Borrowing the chart prevents blocker
+/// mutation/rebuild while the original visibility witnesses are in use.
+/// The source is owned here, so no untracked texture edit is possible.
+pub struct SourceResident<'a> {
+    _chart:&'a Chart,texture:SourceTexture,rows:Vec<Filtered>,gains:Vec<[u128;3]>,
+    incidence:BTreeMap<SourceCell,Vec<usize>>,
+}
+impl<'a> SourceResident<'a>{
+    pub fn new(chart:&'a Chart,texture:SourceTexture,tiles:&[Tile],budget:usize)
+        ->Result<(Self,SourceBatchWork),&'static str>{
+        if chart.emitter.id!=texture.emitter{return Err("wrong source emitter")}
+        let mut cache=BTreeMap::<SourceCell,[u128;3]>::new();
+        let mut incidence=BTreeMap::<SourceCell,Vec<usize>>::new();
+        let mut rows=Vec::new();let mut gains=Vec::new();let mut w=SourceBatchWork::default();
+        for (i,&tile) in tiles.iter().enumerate(){
+            let (b,g)=chart.pull_source_box(tile,texture.depth)?;
+            w.geometry.affine_tests+=g.affine_tests;
+            w.geometry.candidate_rectangles+=g.candidate_rectangles;
+            w.geometry.terminal_corner_tests+=g.terminal_corner_tests;
+            let remaining=budget.checked_sub(w.cover_tests).ok_or("batch budget")?;
+            let row=b.filter(remaining,|_,cell|{
+                incidence.entry(cell).or_default().push(i);
+                if let Some(v)=cache.get(&cell){return Ok(*v)}
+                let (v,n)=texture.sum(cell)?;w.source_node_visits+=n;
+                cache.insert(cell,v);Ok(v)
+            })?;
+            w.cover_tests+=row.node_tests;w.references+=row.summaries;
+            gains.push(b.num);rows.push(row);
+        }
+        w.unique_cells=cache.len();
+        Ok((Self{_chart:chart,texture,rows,gains,incidence},w))
+    }
+    pub fn rows(&self)->&[Filtered]{&self.rows}
+    pub fn generation(&self)->u64{self.texture.generation()}
+    pub fn into_texture(self)->SourceTexture{self.texture}
+    /// A texel contributes to exactly one cover cell per affected endpoint.
+    /// Probe only its ancestors, update those endpoints by the exact signed
+    /// source defect, without revisiting apertures or other source samples.
+    pub fn edit_texel(&mut self,x:u32,y:u32,rgb:[u8;3])->Result<SourceEditWork,&'static str>{
+        let (old,n)=self.texture.sum(SourceCell{x,y,side:1})?;
+        let mut w=SourceEditWork{old_source_visits:n,..SourceEditWork::default()};
+        let new=rgb.map(|v|v as u128);
+        if old==new{return Ok(w)}
+        let mut staged=BTreeMap::new();let mut side=1;
+        for _ in 0..=self.texture.depth{
+            let c=SourceCell{x:x/side*side,y:y/side*side,side};
+            w.incidence_lookups+=1;
+            if let Some(rows)=self.incidence.get(&c){
+                for &i in rows{
+                    let mut value=self.rows[i].numerator;
+                    for k in 0..3{
+                        let a=old[k]*self.gains[i][k];let b=new[k]*self.gains[i][k];
+                        value[k]=value[k].checked_sub(a).and_then(|v|v.checked_add(b)).ok_or("source defect range")?;
+                    }
+                    if staged.insert(i,value).is_some(){return Err("overlapping endpoint cover")}
+                }
+            }
+            side*=3;
+        }
+        w.new_nodes=self.texture.edit_texel(x,y,rgb)?;
+        w.affected_endpoints=staged.len();
+        for (i,v) in staged{self.rows[i].numerator=v;}
+        Ok(w)
+    }
+}
+#[cfg(test)]
+mod source_resident_tests{
+    use super::*;
+    #[test] fn shared_dag_batch_and_local_reopening(){
+        let emitter=Surface{id:2,axis:2,bounds:Box3{lo:[0,0,9],hi:[9,9,9]},material:Material::Emitter};
+        let(c,_)=Chart::compile(&[emitter],&[],2,Box3{lo:[0;3],hi:[0;3]}).unwrap();
+        let t=Tile{origin:[0;3],x0:0,x1:9,y0:0,y1:9,focal:9};
+        let small=Tile{x1:3,y1:3,..t};
+        let remote=Tile{x0:6,y0:6,..t};
+        let nodes=[TextureNode::Uniform([1;3]),TextureNode::Uniform([2;3]),
+            TextureNode::Branch([0,1,0,1,0,1,0,1,0])];
+        let source=SourceTexture::new(2,8,&nodes,2).unwrap();
+        let (mut resident,w)=SourceResident::new(&c,source,&[t,t,small,remote],100).unwrap();
+        assert_eq!(w.references,4);assert_eq!(w.unique_cells,3);
+        let before=resident.rows().to_vec();
+        let change=resident.edit_texel(0,0,[9;3]).unwrap();
+        assert_eq!(change.affected_endpoints,3);assert!(change.new_nodes<=9);
+        for i in 0..3{assert_eq!(resident.rows()[i].numerator,before[i].numerator.map(|v|v+8));}
+        assert_eq!(resident.rows()[3],before[3]);
+        let expected=resident.rows().to_vec();
+        let (fresh,_)=SourceResident::new(&c,resident.into_texture(),&[t,t,small,remote],100).unwrap();
+        assert_eq!(fresh.rows(),expected.as_slice());
+    }
+}
