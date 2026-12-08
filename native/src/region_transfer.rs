@@ -818,3 +818,23 @@ mod local_refinement_tests{
         }
     }
 }
+
+
+#[cfg(test)]
+mod refinement_rounding_tests{
+    use super::*;
+    use crate::optical_chart::TextureNode;
+    #[test]fn outward_rounding_can_widen_after_refinement(){
+        let p=Rect{lo:[0,0],hi:[0,0]};let s=Rect{lo:[0,0],hi:[3,3]};
+        let r=Region::new(p,s,2_000_000,vec![]).unwrap();
+        let t=SourceTexture::new(1,1,&[TextureNode::Uniform([1;3])],0).unwrap();
+        let(mut resident,_)=JointResident::new(r,t,0,1).unwrap();
+        assert_eq!(resident.publish().patches[0].rgb,[Bound{lo:2,hi:3};3]);
+        let w=resident.refine(10).unwrap();
+        assert_eq!(w.new_pair_tests,9);
+        let receipt=resident.publish();
+        assert_eq!(receipt.patches[0].rgb,[Bound{lo:0,hi:9};3]);
+        assert!(!receipt.tolerance_met);
+        assert_eq!(resident.pending_refinement(),0);
+    }
+}
