@@ -69,3 +69,6 @@ cargo test --release --manifest-path native/Cargo.toml
 cargo run --release --manifest-path native/Cargo.toml --example acceptance
 cargo run --release --manifest-path native/Cargo.toml --example virtual_acceptance
 ```
+
+## Retained transport and causal charts
+Native geometry-gated diffuse site transport, retained lighting, bounded bounce acquisition, and exact balanced-ternary causal residual charts now live in `native/src/transport.rs` and `native/src/charts.rs`. See [transport proof and limitations](native/TRANSPORT_PROOF.md). The native acceptance example is `cargo run --release --manifest-path native/Cargo.toml --example transport_acceptance`. Native compiler and hardware receipts remain outstanding.

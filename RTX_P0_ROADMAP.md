@@ -4,7 +4,7 @@ Johl Brown / DASHI. Renderer and research roadmap. dashiRTX owns all native rend
 
 ## Pinned convergence
 - [dashiRTX #6](https://github.com/chboishabba/dashiRTX/pull/6) is the controlling native renderer PR; implementation in `native/`.
-- [Agda #1588](https://github.com/chboishabba/dashi_agda/pull/1588) finite visibility proof, head 9642af9a53783dfbe50a3450650ac2f1868224c4.
+- [Agda #1588](https://github.com/chboishabba/dashi_agda/pull/1588) finite visibility proof, head ef6096e8c10f27f040ab65e00fab6a32b1130be5.
 - [dashiRTX #5](https://github.com/chboishabba/dashiRTX/pull/5) game consumer; [#3](https://github.com/chboishabba/dashiRTX/pull/3) held-out receipt.
 - Master baseline 5290965210e2013514088fe7aaace867c1ef5983. Game-producer staging may be an interoperability reference, but renderer resource ownership and GPU submission belong here.
 
@@ -60,3 +60,17 @@ Local source acceptance command (after proof/dev cut): cargo test --release --ma
 
 ## Repository ownership correction
 All native renderer implementation, acceptance tests, benchmark examples and runtime roadmap reside in this repository under `native/`. The mistakenly placed SLR renderer crate is superseded by dashiRTX #6. Do not add renderer code to SLR. Keep formal proofs in dashi_agda and treat external game producers as clients of explicit observation interfaces only. No SLR Cargo dependency. This relocation does not establish native compilation or GPU acceptance.
+
+
+## Retained light-transport and causal residual continuation
+The original cheap-rendering design is not merely a ray hierarchy. It retains world-space K, uses causal predictor charts and pays for signed residual support. See [native/TRANSPORT_PROOF.md](native/TRANSPORT_PROOF.md) for actual mathematical cut, model controls, original donor sources, precise limitations and remaining P0. This continuation stays entirely in dashiRTX; the formal sibling is [dashi_agda #1588](https://github.com/chboishabba/dashi_agda/pull/1588) at ef6096e8c10f27f040ab65e00fab6a32b1130be5.
+
+| Endpoint | Implemented source | Actual remaining |
+| --- | --- | --- |
+| Geometry-gated K | Q16 finite diffuse site graph; exact integer sphere/triangle open-segment gates; patch quadrature; old/new blocker reopening | Automatic mesh/site compiler, moving sites/coefficients, persistent segment incidence, general materials |
+| Persistent transport | Reverse incoming/outgoing row dependencies, sparse emission/visibility updates and exact finite-layer replay | Physical quadrature/error, general BSDF/path fibres and native acceptance |
+| Observer bound | Geometric tail and posterior contraction bound for quantized graph; paid row-budget refinement, explicit refusal | Radiometric/temporal/spectral observer budget, joint PDA-MDL work selection |
+| Retained presentation | Primary delta + changed site reverse tile lookup, generation-safe lit view, Unknown refusal | Virtual/ordinary composition, GPU-resident lit patch and fence ownership |
+| Causal charts | Raw/copy/sparse/ternary actual byte selection, gated signs, multiple reference IDs, paid translation; addressed sparse no-shift packet and transactional in-place replay | Variable hierarchical charts, sparse shift, reference ownership across sessions, context entropy/rANS, GPU lowering |
+
+Native local acceptance: `cargo run --release --manifest-path native/Cargo.toml --example transport_acceptance`. It compares offscreen blocker changes, source-only updates and removal with matched presentation, reports acquisition/view/codec costs separately, and tests causal shift replay. Independent finite model controls executed; Rust/Agda compilers unavailable in the current environment, so source is not marked natively or formally accepted. Do not treat fixed-site display or work/byte model ratios as physical quality or target-device speedup.
