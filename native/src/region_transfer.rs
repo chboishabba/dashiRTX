@@ -78,7 +78,7 @@ impl Region {
         // Range: area <=4e12, z²<=4e12, scale=2^40; numerator <2^124.
         let num=s.area()*z*z*SCALE;
         let dn=near*near;let df=far*far;
-        Bound{lo:if vis==Visibility::Clear{num/df}else{0},hi:num/dn+i128::from(num%dn!=0)}
+        Bound{lo:if vis==Visibility::Clear{num/df}else{0},hi:num/dn+((num%dn!=0) as i128)}
     }
     /// Best-first split of source regions; each leaf bounds the integral for
     /// ALL receiver points. A budget failure returns a valid interval, not
@@ -130,5 +130,102 @@ mod tests {
             let point=Region::new(rect(x,y,x,y),src,40,vec![]).unwrap().acquire(0,1000).unwrap().bound;
             assert!(v.lo<=point.lo&&v.hi>=point.hi);
         }}
+    }
+}
+
+
+// Same source-owned radix sections as the optical box filter. Coarse
+// diffuse rows are acquired from geometry and exact source mass, not by
+// first constructing a fine radiance or transport matrix.
+use crate::optical_chart::{SourceCell,SourceTexture};
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct TexturedReceipt {
+    pub rgb:[Bound;3],pub cells_evaluated:usize,pub blocker_tests:usize,
+    pub source_reads:usize,pub source_node_visits:usize,pub tolerance_met:bool,
+    pub source_generation:u64,
+}
+#[derive(Clone,Copy,Debug)]
+struct TexturedCell {cell:SourceCell,rgb:[Bound;3],serial:usize}
+fn rgb_width(rgb:[Bound;3])->i128{rgb.iter().map(|b|b.width()).max().unwrap()}
+impl PartialEq for TexturedCell{fn eq(&self,b:&Self)->bool{self.serial==b.serial}}
+impl Eq for TexturedCell{}
+impl Ord for TexturedCell{
+    fn cmp(&self,b:&Self)->Ordering{rgb_width(self.rgb).cmp(&rgb_width(b.rgb)).then_with(||self.serial.cmp(&b.serial))}
+}
+impl PartialOrd for TexturedCell{fn partial_cmp(&self,b:&Self)->Option<Ordering>{Some(self.cmp(b))}}
+fn mul_mean(v:i128,sum:i128,count:i128,ceil:bool)->i128{
+    // v <= area*SCALE, mean <=255; split quotient to avoid v*sum
+    // overflow. Remainder product <=255*9^24 <2^85.
+    let tail=(v%count)*sum;
+    (v/count)*sum+tail/count+if ceil&&tail%count!=0{1}else{0}
+}
+impl Region{
+    fn textured_cell(&self,texture:&SourceTexture,c:SourceCell,step:[i64;2],receipt:&mut TexturedReceipt)
+        ->Result<[Bound;3],&'static str>{
+        receipt.cells_evaluated+=1;
+        let s=Rect{lo:[self.source.lo[0]+c.x as i64*step[0],self.source.lo[1]+c.y as i64*step[1]],
+            hi:[self.source.lo[0]+(c.x+c.side) as i64*step[0],self.source.lo[1]+(c.y+c.side) as i64*step[1]]};
+        let b=self.cell(s,&mut receipt.blocker_tests);
+        if b.hi==0{return Ok([Bound{lo:0,hi:0};3])}
+        let (sum,visits)=texture.sum(c)?;
+        receipt.source_reads+=1;receipt.source_node_visits+=visits;
+        let count=c.side as i128*c.side as i128;
+        // b.lo/area and b.hi/area bound pointwise scaled transport
+        // weight. Exact nonnegative source mass = area*sum/count.
+        // Thus the interval includes nonuniform, correlated source/weight.
+        Ok(sum.map(|m|Bound{lo:mul_mean(b.lo,m as i128,count,false),
+            hi:mul_mean(b.hi,m as i128,count,true)}))
+    }
+    /// Integral of piecewise-constant byte radiance times the existing
+    /// parallel-plane kernel, in Q40 units, omitting 1/pi. The texture
+    /// covers exactly the source rectangle; caller owns that physical
+    /// mapping. Bounds hold for every point in the receiver rectangle.
+    /// Integer texel geometry required. Unresolved visibility is bounded
+    /// conservatively. No assumption of spatially uniform source values.
+    pub fn acquire_textured(&self,texture:&SourceTexture,tolerance:i128,max_cells:usize)
+        ->Result<TexturedReceipt,&'static str>{
+        if tolerance<0||max_cells==0||max_cells>1_000_000{return Err("budget")}
+        let side=3u32.pow(texture.depth() as u32);
+        let extent=[self.source.hi[0]-self.source.lo[0],self.source.hi[1]-self.source.lo[1]];
+        if extent.iter().any(|&v|v%side as i64!=0){return Err("unaligned diffuse texels")}
+        let step=extent.map(|v|v/side as i64);
+        let mut r=TexturedReceipt{rgb:[Bound{lo:0,hi:0};3],cells_evaluated:0,blocker_tests:0,
+            source_reads:0,source_node_visits:0,tolerance_met:false,source_generation:texture.generation()};
+        let root=SourceCell{x:0,y:0,side};
+        r.rgb=self.textured_cell(texture,root,step,&mut r)?;
+        let mut heap=BinaryHeap::new();
+        if side>1&&rgb_width(r.rgb)>0{heap.push(TexturedCell{cell:root,rgb:r.rgb,serial:0});}
+        while rgb_width(r.rgb)>tolerance&&r.cells_evaluated+9<=max_cells{
+            let Some(parent)=heap.pop()else{break};
+            let s=parent.cell.side/3;
+            let mut next=[Bound{lo:0,hi:0};3];
+            for j in 0..3{for i in 0..3{
+                let c=SourceCell{x:parent.cell.x+i*s,y:parent.cell.y+j*s,side:s};
+                let rgb=self.textured_cell(texture,c,step,&mut r)?;
+                for k in 0..3{next[k].lo+=rgb[k].lo;next[k].hi+=rgb[k].hi;}
+                if s>1&&rgb_width(rgb)>0{heap.push(TexturedCell{cell:c,rgb,serial:r.cells_evaluated});}
+            }}
+            for k in 0..3{r.rgb[k].lo+=next[k].lo-parent.rgb[k].lo;
+                r.rgb[k].hi+=next[k].hi-parent.rgb[k].hi;}
+        }
+        r.tolerance_met=rgb_width(r.rgb)<=tolerance;Ok(r)
+    }
+}
+#[cfg(test)]
+mod textured_tests{
+    use super::*;
+    use crate::optical_chart::TextureNode;
+    #[test] fn constant_and_blocked_source(){
+        let rec=Rect{lo:[0,0],hi:[0,0]};let src=Rect{lo:[-9,-9],hi:[9,9]};
+        let t=SourceTexture::new(7,2,&[TextureNode::Uniform([3,0,255])],0).unwrap();
+        let r=Region::new(rec,src,18,vec![]).unwrap();
+        let a=r.acquire(0,1).unwrap().bound;let b=r.acquire_textured(&t,0,1).unwrap();
+        assert_eq!(b.rgb,[Bound{lo:a.lo*3,hi:a.hi*3},Bound{lo:0,hi:0},Bound{lo:a.lo*255,hi:a.hi*255}]);
+        assert_eq!(b.source_reads,1);
+        let c=r.acquire_textured(&t,0,91).unwrap();
+        assert!(c.rgb[0].width()<b.rgb[0].width());
+        let block=Blocker{z:9,rect:Rect{lo:[-5,-5],hi:[5,5]}};
+        let zero=Region::new(rec,src,18,vec![block]).unwrap().acquire_textured(&t,0,1).unwrap();
+        assert_eq!(zero.rgb,[Bound{lo:0,hi:0};3]);assert_eq!(zero.source_reads,0);
     }
 }
