@@ -234,3 +234,125 @@ mod regional_wave_tests{
         assert!(RegionalWave::new([5.,5.],[5.,5.],z,lambda,0.001,16).is_err());
     }
 }
+
+
+// Literal vacuum Maxwell angular-spectrum source. Reuses existing FFT,
+// and the source/physics discipline of dashi_agda optical-moire #1475.
+// exp(-i omega t), monochromatic, homogeneous forward half-space.
+// TE/TM modal amplitudes are normalized Fourier-series coefficients.
+// This is not a solver for material boundary currents or arbitrary media.
+#[derive(Clone,Copy,Debug)]
+pub struct PolarizedMode {
+    pub bin:[usize;2],
+    pub te:Complex,pub tm:Complex,
+}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct VacuumField {
+    pub electric:[Complex;3],
+    /// c times magnetic induction, in the same units as E.
+    pub cb:[Complex;3],
+}
+impl VacuumField{
+    fn finite(self)->bool{self.electric.iter().chain(self.cb.iter()).all(|v|v.finite())}
+    fn phase(self,p:Complex)->Self{
+        Self{electric:self.electric.map(|x|x.mul(p)),cb:self.cb.map(|x|x.mul(p))}
+    }
+    fn add(self,b:Self)->Self{
+        Self{electric:std::array::from_fn(|i|self.electric[i].add(b.electric[i])),
+            cb:std::array::from_fn(|i|self.cb[i].add(b.cb[i]))}
+    }
+    /// Complex electric norm squared, not a general vector irradiance.
+    pub fn electric_power(self)->f64{self.electric.iter().map(|x|x.power()).sum()}
+}
+fn real(x:f64)->Complex{Complex{re:x,im:0.}}
+#[derive(Clone,Copy)]
+struct VacuumMode{bin:[usize;2],field:VacuumField}
+pub struct VacuumModes{w:usize,h:usize,modes:Vec<VacuumMode>}
+impl VacuumModes{
+    /// Construct selected physical Fourier modes directly; no dense source
+    /// field or complete spectral grid is generated. For each dimensionless
+    /// wavevector K=(u,v,wz), s is TE and p=s cross K is TM.
+    /// K dot E=0; cB=K cross E; K dot K=1 (bilinear, not Hermitian).
+    /// Evanescent kz is positive imaginary; grazing does not require
+    /// division by kz because TE/TM are the supplied source coordinates.
+    pub fn new(w:usize,h:usize,dx:f64,dy:f64,wavelength:f64,z:f64,input:&[PolarizedMode])
+      ->Result<Self,&'static str>{
+        if !w.is_power_of_two()||!h.is_power_of_two()||w.checked_mul(h).map_or(true,|n|n>1_048_576)||
+            input.len()>w*h||![dx,dy,wavelength,z].iter().all(|x|x.is_finite())||
+            dx<=0.||dy<=0.||wavelength<=0.||z<0.{return Err("vacuum plane domain")}
+        let lx=w as f64*dx;let ly=h as f64*dy;let q=TAU*(z/wavelength);
+        if !lx.is_finite()||!ly.is_finite()||!q.is_finite(){return Err("vacuum plane range")}
+        let mut seen=std::collections::BTreeSet::new();let mut modes=Vec::with_capacity(input.len());
+        for m in input{
+            let [i,j]=m.bin;
+            if i>=w||j>=h||!seen.insert(m.bin)||!m.te.finite()||!m.tm.finite(){return Err("vacuum mode")}
+            let u=signed_bin(i,w)*(wavelength/lx);let v=signed_bin(j,h)*(wavelength/ly);
+            let t=u.hypot(v);if !t.is_finite()||t>1e6{return Err("vacuum frequency range")}
+            let sq=(1.-t)*(1.+t);
+            let kz=if sq>=0.{real(sq.sqrt())}else{Complex{re:0.,im:(-sq).sqrt()}};
+            let (ux,uy)=if t==0.{(1.,0.)}else{(u/t,v/t)};
+            let s=[real(-uy),real(ux),real(0.)];
+            let p=[kz.scale(ux),kz.scale(uy),real(-t)];
+            let phase=if sq>=0.{Complex::cis(q*kz.re)}else{real((-q*kz.im).exp())};
+            let field=VacuumField{
+                electric:std::array::from_fn(|i|s[i].mul(m.te).add(p[i].mul(m.tm))),
+                cb:std::array::from_fn(|i|s[i].mul(m.tm).sub(p[i].mul(m.te))),
+            }.phase(phase);
+            if !field.finite(){return Err("vacuum field range")}
+            modes.push(VacuumMode{bin:m.bin,field});
+        }
+        Ok(Self{w,h,modes})
+    }
+    pub fn mode_count(&self)->usize{self.modes.len()}
+    /// Pull a single sampled endpoint, evaluating selected modes only.
+    pub fn observe(&self,x:usize,y:usize)->Result<VacuumField,&'static str>{
+        if x>=self.w||y>=self.h{return Err("vacuum endpoint")}
+        let mut out=VacuumField::default();
+        for m in &self.modes{
+            let p=Complex::cis(TAU*(signed_bin(m.bin[0],self.w)*x as f64/self.w as f64+
+                signed_bin(m.bin[1],self.h)*y as f64/self.h as f64));
+            out=out.add(m.field.phase(p));
+        }
+        if !out.finite(){return Err("vacuum endpoint range")}
+        Ok(out)
+    }
+    /// Dense presentation alternative for many endpoints, using the
+    /// ORIGINAL FFT producer, not another implementation of Fourier.
+    pub fn grid(&self)->Result<Vec<VacuumField>,&'static str>{
+        let n=self.w*self.h;let mut out=vec![VacuumField::default();n];
+        let mut component=vec![Complex::default();n];
+        for i in 0..6{
+            component.fill(Complex::default());
+            for m in &self.modes{
+                let v=if i<3{m.field.electric[i]}else{m.field.cb[i-3]};
+                component[m.bin[1]*self.w+m.bin[0]]=v.scale(n as f64);
+            }
+            fft2(&mut component,self.w,self.h,true);
+            for (p,&v) in out.iter_mut().zip(&component){
+                if i<3{p.electric[i]=v}else{p.cb[i-3]=v}
+            }
+        }
+        if !out.iter().all(|v|v.finite()){return Err("vacuum grid range")}
+        Ok(out)
+    }
+}
+#[cfg(test)]
+mod vacuum_mode_tests{
+    use super::*;
+    #[test] fn selected_and_fft_observers_agree_including_evanescent(){
+        let inputs=[PolarizedMode{bin:[0,0],te:real(1.),tm:real(0.)},
+            PolarizedMode{bin:[1,2],te:real(0.3),tm:Complex{re:0.1,im:0.7}},
+            PolarizedMode{bin:[4,0],te:real(0.),tm:real(0.5)}];
+        let c=VacuumModes::new(8,8,0.25,0.25,1.,0.2,&inputs).unwrap();
+        let g=c.grid().unwrap();
+        for y in 0..8{for x in 0..8{
+            let d=c.observe(x,y).unwrap();let a=g[y*8+x];
+            for i in 0..3{
+                assert!(d.electric[i].sub(a.electric[i]).power().sqrt()<1e-10);
+                assert!(d.cb[i].sub(a.cb[i]).power().sqrt()<1e-10);
+            }
+        }}
+        let p=VacuumModes::new(8,8,1.,1.,1.,0.,&inputs[..1]).unwrap().observe(0,0).unwrap();
+        assert_eq!(p.electric[1].re,1.);assert_eq!(p.cb[0].re,-1.);
+    }
+}
