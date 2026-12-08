@@ -127,7 +127,7 @@ pub struct RegionalWave {
     scale:f64,carrier:Complex,
 }
 pub struct RegionalMoments<'a>{
-    chart:&'a RegionalWave,values:Vec<Complex>,l1:f64,pub source_terms:usize,
+    chart:&'a RegionalWave,values:Vec<Complex>,l1:f64,kernel_error:f64,pub source_terms:usize,
 }
 #[derive(Clone,Copy,Debug)]
 pub struct RegionalObservation{
@@ -196,7 +196,7 @@ impl RegionalWave{
             for (v,&(p,r,_)) in values.iter_mut().zip(&self.terms){*v=v.add(field.scale(x[p]*y[r]));}
         }
         if !l1.is_finite()||!values.iter().all(|x|x.finite()){return Err("moment range")}
-        Ok(RegionalMoments{chart:self,values,l1,source_terms})
+        Ok(RegionalMoments{chart:self,values,l1,kernel_error:self.error,source_terms})
     }
 }
 impl RegionalMoments<'_>{
@@ -207,7 +207,7 @@ impl RegionalMoments<'_>{
         let mut out=Complex::default();
         for (&v,&(p,r,a)) in self.values.iter().zip(&c.terms){out=out.add(a.mul(v).scale(x[p]*y[r]));}
         let field=Complex{re:0.,im:-1.}.mul(phase).mul(out).mul(c.carrier).scale(c.scale);
-        let model_error=c.error*self.l1*c.scale;
+        let model_error=self.kernel_error*self.l1*c.scale;
         if !field.finite()||!model_error.is_finite(){return Err("regional observation range")}
         Ok(RegionalObservation{field,model_error,terms:c.rank()})
     }
@@ -354,5 +354,173 @@ mod vacuum_mode_tests{
         }}
         let p=VacuumModes::new(8,8,1.,1.,1.,0.,&inputs[..1]).unwrap().observe(0,0).unwrap();
         assert_eq!(p.electric[1].re,1.);assert_eq!(p.cb[0].re,-1.);
+    }
+}
+
+
+// Source-owned complex moment sections. Same radix-3 address geometry
+// as SourceTexture; signed complex field rather than nonnegative RGB.
+// Local coordinates are texel centres in [-1,1]^2. Each summary is a
+// normalized mean, not an integral; caller provides total quadrature weight.
+// Classical multipole moment-to-moment translation (binomial theorem).
+use crate::optical_chart::SourceCell;
+use std::collections::BTreeMap;
+#[derive(Clone,Copy,Debug)]
+pub enum WaveSection{Uniform(Complex),Branch([usize;9])}
+#[derive(Clone,Debug)]
+struct MomentBlock{values:Vec<Complex>,l1:f64}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct MomentWork{pub summaries:usize,pub translation_terms:usize,pub cache_hits:usize}
+pub struct MomentSource{
+    nodes:Vec<WaveSection>,depth:u8,root:usize,degree:usize,
+    blocks:BTreeMap<(usize,u8),MomentBlock>,work:MomentWork,
+}
+fn translation(degree:usize,offset:f64)->Vec<Vec<f64>>{
+    let mut rows=vec![vec![1.]];
+    for p in 1..=degree{
+        let prev=&rows[p-1];let mut next=vec![0.;p+1];
+        for (j,&v) in prev.iter().enumerate(){next[j]+=offset*v;next[j+1]+=v/3.;}
+        rows.push(next);
+    }
+    rows
+}
+impl MomentSource{
+    /// Construct only the reachable (grammar node, placement depth) pairs.
+    /// Repeated uniform and repeated branch placements share their local
+    /// moments, regardless of their eventual spatial offset.
+    pub fn new(nodes:&[WaveSection],root:usize,depth:u8,degree:usize)->Result<Self,&'static str>{
+        if nodes.is_empty()||nodes.len()>1_000_000||root>=nodes.len()||depth>12||degree>24{
+            return Err("moment source domain")
+        }
+        let mut heights=Vec::<u8>::with_capacity(nodes.len());
+        for &n in nodes{
+            let h=match n{
+                WaveSection::Uniform(v)=>{if !v.finite(){return Err("wave source range")}0},
+                WaveSection::Branch(cs)=>{
+                    if cs.iter().any(|&i|i>=heights.len()){return Err("forward wave source edge")}
+                    1+cs.iter().map(|&i|heights[i]).max().unwrap()
+                }
+            };
+            if h>12{return Err("wave source height")}heights.push(h);
+        }
+        if heights[root]>depth{return Err("wave source placement")}
+        let mut result=Self{nodes:nodes.to_vec(),depth,root,degree,blocks:BTreeMap::new(),work:MomentWork::default()};
+        let trans=[translation(degree,-2./3.),translation(degree,0.),translation(degree,2./3.)];
+        result.build(root,depth,&trans)?;Ok(result)
+    }
+    fn build(&mut self,id:usize,h:u8,t:&[Vec<Vec<f64>>;3])->Result<(),&'static str>{
+        if self.blocks.contains_key(&(id,h)){self.work.cache_hits+=1;return Ok(())}
+        let n=self.degree+1;
+        if (self.blocks.len()+1)*n*n>2_000_000{return Err("moment storage budget")}
+        let mut b=MomentBlock{values:vec![Complex::default();n*n],l1:0.};
+        if h==0{
+            let WaveSection::Uniform(v)=self.nodes[id] else{return Err("branch at leaf")};
+            b.values[0]=v;b.l1=v.re.hypot(v.im);
+        }else{
+            let cs=match self.nodes[id]{WaveSection::Uniform(_)=>[id;9],WaveSection::Branch(cs)=>cs};
+            for (slot,&child) in cs.iter().enumerate(){
+                self.build(child,h-1,t)?;
+                let v=&self.blocks[&(child,h-1)];
+                let tx=&t[slot%3];let ty=&t[slot/3];
+                let mut scratch=vec![Complex::default();n*n];
+                for p in 0..n{for j in 0..n{for i in 0..=p{
+                    scratch[p*n+j]=scratch[p*n+j].add(v.values[i*n+j].scale(tx[p][i]));
+                    self.work.translation_terms+=1;
+                }}}
+                for p in 0..n{for q in 0..n{for j in 0..=q{
+                    b.values[p*n+q]=b.values[p*n+q].add(scratch[p*n+j].scale(ty[q][j]/9.));
+                    self.work.translation_terms+=1;
+                }}}
+                b.l1+=v.l1/9.;
+            }
+        }
+        if !b.l1.is_finite()||!b.values.iter().all(|x|x.finite()){return Err("moment source overflow")}
+        if (self.blocks.len()+1)*n*n>2_000_000{return Err("moment storage budget")}
+        self.blocks.insert((id,h),b);self.work.summaries+=1;Ok(())
+    }
+    pub fn work(&self)->MomentWork{self.work}
+    pub fn degree(&self)->usize{self.degree}
+    pub fn depth(&self)->u8{self.depth}
+    /// Read local normalized moments of any aligned placed cell.
+    /// No descent into its descendants. Includes mean absolute amplitude,
+    /// which must not be replaced by absolute value of the signed mean.
+    pub fn section(&self,c:SourceCell)->Result<(&[Complex],f64),&'static str>{
+        let span=3u32.pow(self.depth as u32);
+        if c.side==0||c.side>span||c.x%c.side!=0||c.y%c.side!=0||
+            c.x>span-c.side||c.y>span-c.side{return Err("moment address")}
+        let target=(0..=self.depth).find(|&h|3u32.pow(h as u32)==c.side).ok_or("moment radix")?;
+        let (mut id,mut h,mut s,mut x,mut y)=(self.root,self.depth,span,c.x,c.y);
+        while h>target{
+            s/=3;
+            if let WaveSection::Branch(cs)=self.nodes[id]{id=cs[((y/s)*3+x/s) as usize];}
+            x%=s;y%=s;h-=1;
+        }
+        let v=self.blocks.get(&(id,h)).ok_or("missing moment section")?;
+        Ok((&v.values,v.l1))
+    }
+}
+impl RegionalWave{
+    /// Convert an addressable source section into this chart's chirped
+    /// moments, without reading its texels. The cell's physical centre and
+    /// half widths must be the chart's source geometry (caller weld).
+    /// A separate Taylor budget is paid for the source quadratic chirp.
+    pub fn moments_from_section<'a>(&'a self,source:&MomentSource,cell:SourceCell,
+        total_weight:f64,chirp_tolerance:f64)->Result<RegionalMoments<'a>,&'static str>{
+        if !total_weight.is_finite()||total_weight<0.||!chirp_tolerance.is_finite()||chirp_tolerance<=0.{
+            return Err("moment weight or tolerance")
+        }
+        if source.degree<self.degree{return Err("insufficient source degree")}
+        let a=self.source.map(|w|0.5*self.q*w*w);let tau=a[0]+a[1];
+        let mut m=0;let mut tail=tau;
+        while tail>chirp_tolerance&&self.degree+2*(m+1)<=source.degree{
+            m+=1;tail*=tau/(m+1) as f64;
+        }
+        if !tail.is_finite()||tail>chirp_tolerance{return Err("source chirp needs refinement")}
+        let (raw,l1)=source.section(cell)?;let n=source.degree+1;
+        let mut cx=vec![real(1.)];let mut cy=cx.clone();
+        for i in 1..=m{
+            cx.push(cx[i-1].mul(Complex{re:0.,im:a[0]/i as f64}));
+            cy.push(cy[i-1].mul(Complex{re:0.,im:a[1]/i as f64}));
+        }
+        let mut values=Vec::with_capacity(self.rank());let mut source_terms=0;
+        for &(p,q,_) in &self.terms{
+            let mut v=Complex::default();
+            for i in 0..=m{for j in 0..=m-i{
+                v=v.add(cx[i].mul(cy[j]).mul(raw[(p+2*i)*n+q+2*j]));
+                source_terms+=1;
+            }}
+            values.push(v.scale(total_weight));
+        }
+        // Original cross polynomial has modulus <= 1+original tail <=
+        // 1+self.error. Charge the product of this and the chirp error.
+        let kernel_error=self.error+tail*(1.+self.error);
+        let l1=l1*total_weight;
+        if !l1.is_finite()||!kernel_error.is_finite()||!values.iter().all(|v|v.finite()){
+            return Err("chirped moment range")
+        }
+        Ok(RegionalMoments{chart:self,values,l1,kernel_error,source_terms})
+    }
+}
+#[cfg(test)]
+mod source_moment_tests{
+    use super::*;
+    #[test]fn grammar_moments_and_chirp_match_expansion(){
+        let nodes=[WaveSection::Uniform(real(1.)),WaveSection::Uniform(real(-1.)),
+            WaveSection::Branch([0,1,0,1,0,1,0,1,0])];
+        let src=MomentSource::new(&nodes,2,4,12).unwrap();
+        let side=81;let cell=SourceCell{x:0,y:0,side};
+        let (m,l1)=src.section(cell).unwrap();
+        assert!((m[0].re-1./9.).abs()<1e-12);assert!((l1-1.).abs()<1e-12);
+        let chart=RegionalWave::new([0.01;2],[0.01;2],10.,0.001,0.001,16).unwrap();
+        let moment=chart.moments_from_section(&src,cell,1.,1e-6).unwrap();
+        let samples:Vec<_>=(0..side*side).map(|i|{
+            let x=i%side;let y=i/side;
+            RegionalSample{uv:[(2.*x as f64+1.)/side as f64-1.,(2.*y as f64+1.)/side as f64-1.],
+                field:real(if ((x/27)+(y/27))%2==0{1.}else{-1.}).scale(1./(side*side) as f64)}
+        }).collect();
+        let fine=chart.moments(&samples).unwrap();
+        let a=moment.observe([0.4,-0.7]).unwrap();let b=fine.observe([0.4,-0.7]).unwrap();
+        assert!(a.field.sub(b.field).power().sqrt()<=a.model_error+b.model_error+1e-8);
+        assert!(src.work().summaries<20);
     }
 }
