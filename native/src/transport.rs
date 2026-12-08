@@ -344,23 +344,44 @@ pub enum LitSample{Known([u8;3]),Unknown}
 pub struct LitView{
     frame_owner:u64,frame_seq:u64,kernel_owner:u64,kernel_revision:u64,
     width:usize,height:usize,background:[u8;3],samples:Vec<LitSample>,
+    unknown:usize,changed:Vec<usize>,previous_revision:Option<u64>,last_shift:Option<(i64,i64)>,
+}
+/// Borrowed latest committed view delta. Geometry shift is a separate chart;
+/// no-shift changed indices identify precisely the writes to the lit buffer.
+pub struct ViewDelta<'a>{
+    pub previous_revision:u64,pub revision:u64,pub shift:Option<(i64,i64)>,
+    pub changed_pixels:&'a[usize],
 }
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub struct ViewWork{
     pub inspected_pixels:u64,pub writes:u64,pub shifted_pixels:u64,
     pub radiance_tiles:u64,pub full_fallbacks:u64,
+    pub unknown_scan_pixels:u64,
 }
 impl LitView{
     pub fn checkpoint(frame:&Frame,kernel:&Kernel,background:[u8;3])->Result<Self,&'static str>{
+        let samples=kernel.present(frame,background)?;
+        let unknown=samples.iter().filter(|s|**s==LitSample::Unknown).count();
         Ok(Self{frame_owner:frame.delta.owner,frame_seq:frame.delta.seq,
             kernel_owner:kernel.identity,kernel_revision:kernel.revision,
             width:frame.camera.width,height:frame.camera.height,background,
-            samples:kernel.present(frame,background)?})
+            samples,unknown,changed:Vec::new(),previous_revision:None,last_shift:None})
     }
     pub fn samples(&self)->&[LitSample]{&self.samples}
+    pub fn revision(&self)->u64{self.kernel_revision}
+    pub fn extent(&self)->(usize,usize){(self.width,self.height)}
+    pub fn unknown_count(&self)->usize{self.unknown}
+    pub fn last_delta(&self)->Option<ViewDelta<'_>>{
+        self.previous_revision.map(|previous_revision|ViewDelta{previous_revision,
+            revision:self.kernel_revision,shift:self.last_shift,changed_pixels:&self.changed})
+    }
     fn update_pixel(&mut self,i:usize,frame:&Frame,kernel:&Kernel,w:&mut ViewWork){
         let value=kernel.sample(frame.pixels()[i],self.background);
-        if self.samples[i]!=value{self.samples[i]=value;w.writes+=1;}
+        if self.samples[i]!=value{
+            if self.samples[i]==LitSample::Unknown{self.unknown-=1;}
+            if value==LitSample::Unknown{self.unknown+=1;}
+            self.samples[i]=value;self.changed.push(i);w.writes+=1;
+        }
     }
     fn update_rect(&mut self,r:Rect,frame:&Frame,kernel:&Kernel,ids:Option<&BTreeSet<u32>>,w:&mut ViewWork){
         for y in r.y0..r.y1{for x in r.x0..r.x1{
@@ -382,6 +403,8 @@ impl LitView{
             self.samples.copy_within(src..src+len,dst);
         }
         w.shifted_pixels+=len as u64*(y1-y0) as u64;
+        self.unknown=self.samples.iter().filter(|s|**s==LitSample::Unknown).count();
+        w.unknown_scan_pixels+=self.samples.len() as u64;
     }
     pub fn apply(&mut self,frame:&Frame,kernel:&Kernel)->Result<ViewWork,&'static str>{
         let d=&frame.delta;
@@ -397,8 +420,10 @@ impl LitView{
             return Err("missed light delta; checkpoint required");
         }
         let mut w=ViewWork::default();
+        if !frame_changed&&!light_changed{return Ok(w);}
+        self.changed.clear();self.previous_revision=Some(self.kernel_revision);self.last_shift=None;
         if frame_changed{
-            if let Some((dx,dy))=d.shift{self.shift(dx,dy,&mut w);}
+            if let Some((dx,dy))=d.shift{self.last_shift=Some((dx,dy));self.shift(dx,dy,&mut w);}
             for &r in &d.patches{self.update_rect(r,frame,kernel,None,&mut w);}
         }
         if light_changed&&!kernel.changed_final.is_empty(){
