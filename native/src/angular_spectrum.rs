@@ -668,3 +668,231 @@ mod moment_update_tests{
             <=many.observations[0].model_error+1e-7);
     }
 }
+
+
+// Directional far-field chart for the SAME finite scalar Rayleigh-Sommerfeld
+// kernel as RegionalWave. Classical directional Helmholtz phase extraction
+// (Engquist & Ying); the source-owned radix restriction is our integration.
+// Parallel planes with arbitrary transverse centre offset. Rank one, no
+// assertion that every high-frequency region is admissible.
+#[derive(Clone,Copy,Debug)]
+pub struct DirectionalWave{
+    source_phase:[f64;2],receiver_phase:[f64;2],
+    prefactor:Complex,scale:f64,error:f64,
+}
+impl DirectionalWave{
+    pub fn new(source_half:[f64;2],receiver_half:[f64;2],offset:[f64;2],
+        z:f64,wavelength:f64,tolerance:f64)->Result<Self,&'static str>{
+        if ![z,wavelength,tolerance].iter().all(|x|x.is_finite()&&*x>0.)||
+            !offset.iter().all(|x|x.is_finite())||
+            source_half.iter().chain(receiver_half.iter()).any(|x|!x.is_finite()||*x<0.){
+            return Err("directional wave domain")
+        }
+        let r=offset[0].hypot(offset[1]).hypot(z);
+        let q=TAU*(r/wavelength);
+        let a=(source_half[0]+receiver_half[0]).hypot(source_half[1]+receiver_half[1])/r;
+        let scale=(z/r)*(1./wavelength)/r;
+        if !q.is_finite()||q<=0.||q>1e12||!a.is_finite()||a>=0.5||
+            !scale.is_finite()||scale<=0.{return Err("directional wave range")}
+        let u=offset.map(|v|v/r);
+        // Remove e^(ikR) and k*z/(2*pi*R^2).
+        // Exact amplitude = 1/(q*t^3)-i/t^2, t=distance/R.
+        // For t in [1-a,1+a], use stable expressions for
+        // (1-a)^(-j)-1 and the exact-centre amplitude.
+        let b=1.-a;
+        let amp2=a*(2.-a)/(b*b);
+        let amp3=a*(3.-3.*a+a*a)/(b*b*b);
+        let centre=Complex{re:1./q,im:-1.};
+        let phase=(q*a*a/(2.*b)).min(2.);
+        let error=amp2+amp3/q+centre.re.hypot(centre.im)*phase;
+        if !error.is_finite()||error>tolerance{return Err("directional wave needs refinement")}
+        let source_phase=std::array::from_fn(|i|-q*u[i]*(source_half[i]/r));
+        let receiver_phase=std::array::from_fn(|i|q*u[i]*(receiver_half[i]/r));
+        if !source_phase.iter().chain(receiver_phase.iter()).all(|v|v.is_finite()){
+            return Err("directional phase range")
+        }
+        Ok(Self{source_phase,receiver_phase,prefactor:centre.mul(Complex::cis(q)),scale,error})
+    }
+    pub fn kernel_model_error(&self)->f64{self.error}
+    pub fn source_phase(&self)->[f64;2]{self.source_phase}
+    fn observe(self,mean:Complex,l1:f64,weight:f64,uv:[f64;2])->Result<RegionalObservation,&'static str>{
+        if !RegionalWave::valid_uv(uv){return Err("directional endpoint")}
+        let phase=self.receiver_phase[0]*uv[0]+self.receiver_phase[1]*uv[1];
+        let field=self.prefactor.mul(Complex::cis(phase)).mul(mean).scale(weight*self.scale);
+        let model_error=self.error*l1*weight*self.scale;
+        if !field.finite()||!model_error.is_finite(){return Err("directional output range")}
+        Ok(RegionalObservation{field,model_error,terms:1})
+    }
+}
+// Direct selected Fourier character of the EXISTING MomentSource grammar.
+// A local phase frequency w maps to w/3 on every child and a separate
+// placement phase. Memoization is per query (node, remaining height).
+// No polynomial approximation of the potentially rapidly oscillating
+// directional carrier; only f64 roundoff is unaccounted for.
+#[derive(Clone,Copy,Debug,Default)]
+pub struct CharacterWork{pub address_visits:usize,pub summaries:usize,pub edges:usize,pub cache_hits:usize}
+impl MomentSource{
+    fn locate_character_cell(&self,c:SourceCell,w:&mut CharacterWork)->Result<(usize,u8),&'static str>{
+        let span=3u32.pow(self.depth as u32);
+        if c.side==0||c.side>span||c.x%c.side!=0||c.y%c.side!=0||
+            c.x>span-c.side||c.y>span-c.side{return Err("character cell")}
+        let target=(0..=self.depth).find(|&h|3u32.pow(h as u32)==c.side).ok_or("character radix")?;
+        let (mut id,mut h,mut s,mut x,mut y)=(self.root,self.depth,span,c.x,c.y);
+        while h>target{
+            w.address_visits+=1;s/=3;
+            if let WaveSection::Branch(cs)=self.nodes[id]{id=cs[((y/s)*3+x/s) as usize];}
+            x%=s;y%=s;h-=1;
+        }
+        Ok((id,h))
+    }
+    pub fn character(&self,cell:SourceCell,frequency:[f64;2],budget:usize)
+        ->Result<(Complex,f64,CharacterWork),&'static str>{
+        if budget==0||budget>1_000_000||frequency.iter().any(|x|!x.is_finite()||x.abs()>1e12){
+            return Err("character domain")
+        }
+        let mut w=CharacterWork::default();
+        let (id,h)=self.locate_character_cell(cell,&mut w)?;
+        let mut memo=BTreeMap::new();
+        let v=self.character_fold(id,h,frequency,budget,&mut memo,&mut w)?;
+        let l1=self.blocks.get(&(id,h)).ok_or("character mass")?.l1;
+        Ok((v,l1,w))
+    }
+    fn character_fold(&self,id:usize,h:u8,f:[f64;2],budget:usize,
+        memo:&mut BTreeMap<(usize,u8),Complex>,w:&mut CharacterWork)->Result<Complex,&'static str>{
+        if let Some(&v)=memo.get(&(id,h)){w.cache_hits+=1;return Ok(v)}
+        if w.summaries>=budget{return Err("character budget")}
+        w.summaries+=1;
+        let v=if h==0{
+            let WaveSection::Uniform(v)=self.nodes[id] else{return Err("character leaf")};v
+        }else{
+            let cs=match self.nodes[id]{WaveSection::Uniform(_)=>[id;9],WaveSection::Branch(cs)=>cs};
+            let mut v=Complex::default();
+            for (j,&child) in cs.iter().enumerate(){
+                w.edges+=1;
+                let phase=f[0]*((j%3) as f64-1.)*(2./3.)+f[1]*((j/3) as f64-1.)*(2./3.);
+                let x=self.character_fold(child,h-1,f.map(|a|a/3.),budget,memo,w)?;
+                v=v.add(Complex::cis(phase).mul(x).scale(1./9.));
+            }
+            v
+        };
+        if !v.finite(){return Err("character range")}
+        memo.insert((id,h),v);Ok(v)
+    }
+}
+/// Source coordinates are derived from the owning placement, never supplied
+/// independently of the source cell. Fixed source/receiver planes; no
+/// blockers or arbitrary material boundary claims.
+#[derive(Clone,Copy,Debug)]
+pub struct DirectionalDemand{
+    pub cell:SourceCell,pub receiver_center:[f64;2],pub receiver_half:[f64;2],
+    pub gap:f64,pub wavelength:f64,pub tolerance:f64,
+}
+#[derive(Clone,Copy,Debug)]
+struct DirectionalRow{chart:DirectionalWave,cell:SourceCell,mean:Complex,l1:f64,weight:f64}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct DirectionalWork{
+    pub demands:usize,pub unique_queries:usize,pub address_visits:usize,
+    pub summaries:usize,pub edges:usize,pub cache_hits:usize,
+}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct DirectionalEditWork{
+    pub ancestor_lookups:usize,pub affected_rows:usize,pub source_nodes:usize,pub corrected_moments:usize,
+}
+pub struct DirectionalResident{
+    source:MomentSource,rows:Vec<DirectionalRow>,incidence:BTreeMap<SourceCell,Vec<usize>>,
+}
+impl DirectionalResident{
+    /// Construct a resident set of admitted rank-one interactions. Failure
+    /// refuses the whole request, never drops near or unresolved support.
+    /// Caller chooses the disjoint source cover and receiver demand; joint
+    /// adaptive partition/visibility integration is a separate weld.
+    pub fn new(source:MomentSource,root_center:[f64;2],root_half:[f64;2],
+        demands:&[DirectionalDemand],budget:usize)->Result<(Self,DirectionalWork),&'static str>{
+        if budget==0||budget>1_000_000||demands.len()>1_000_000||
+            root_center.iter().any(|x|!x.is_finite())||root_half.iter().any(|x|!x.is_finite()||*x<=0.){
+            return Err("directional resident domain")
+        }
+        let span=3u32.pow(source.depth as u32) as f64;
+        let mut rows=Vec::new();let mut incidence=BTreeMap::<SourceCell,Vec<usize>>::new();
+        let mut cache=BTreeMap::<(SourceCell,[u64;2]),(Complex,f64)>::new();
+        let mut w=DirectionalWork::default();
+        for d in demands{
+            w.demands+=1;
+            let c=d.cell;let fraction=c.side as f64/span;
+            let half=root_half.map(|v|v*fraction);
+            let centre=std::array::from_fn::<_,2,_>(|i|
+                root_center[i]+root_half[i]*(2.*[c.x,c.y][i] as f64/span+fraction-1.));
+            let offset=std::array::from_fn(|i|d.receiver_center[i]-centre[i]);
+            let chart=DirectionalWave::new(half,d.receiver_half,offset,d.gap,d.wavelength,d.tolerance)?;
+            let key=(c,chart.source_phase.map(f64::to_bits));
+            let (mean,l1)=if let Some(&v)=cache.get(&key){w.cache_hits+=1;v}else{
+                let (m,l,t)=source.character(c,chart.source_phase,budget.checked_sub(w.summaries).ok_or("resident budget")?)?;
+                w.unique_queries+=1;w.address_visits+=t.address_visits;w.summaries+=t.summaries;
+                w.edges+=t.edges;w.cache_hits+=t.cache_hits;cache.insert(key,(m,l));(m,l)
+            };
+            let weight=4.*half[0]*half[1];
+            chart.observe(mean,l1,weight,[0.;2])?;
+            if !weight.is_finite()||weight<=0.{return Err("directional cell area")}
+            incidence.entry(c).or_default().push(rows.len());
+            rows.push(DirectionalRow{chart,cell:c,mean,l1,weight});
+        }
+        Ok((Self{source,rows,incidence},w))
+    }
+    pub fn generation(&self)->u64{self.source.generation()}
+    pub fn observe(&self,row:usize,uv:[f64;2])->Result<RegionalObservation,&'static str>{
+        let r=self.rows.get(row).ok_or("directional row")?;
+        r.chart.observe(r.mean,r.l1,r.weight,uv)
+    }
+    /// Signed source edit at one placement; no phase geometry acquisition.
+    /// Conservative L1 via triangle inequality (may grow over many edits);
+    /// machine rounding and periodic refresh policy not certified.
+    pub fn edit_texel(&mut self,x:u32,y:u32,value:Complex)->Result<DirectionalEditWork,&'static str>{
+        let (old,_)=self.source.section(SourceCell{x,y,side:1})?;
+        if !value.finite(){return Err("directional edit domain")}
+        let delta=value.sub(old[0]);let mut w=DirectionalEditWork::default();
+        if delta.re==0.&&delta.im==0.{return Ok(w)}
+        let mut staged=Vec::new();let mut s=1;
+        for _ in 0..=self.source.depth(){
+            let c=SourceCell{x:x/s*s,y:y/s*s,side:s};w.ancestor_lookups+=1;
+            if let Some(ids)=self.incidence.get(&c){
+                let uv=[(2.*(x-c.x) as f64+1.)/s as f64-1.,(2.*(y-c.y) as f64+1.)/s as f64-1.];
+                let count=s as f64*s as f64;
+                for &i in ids{
+                    let r=self.rows[i];let f=r.chart.source_phase;
+                    let mean=r.mean.add(Complex::cis(f[0]*uv[0]+f[1]*uv[1]).mul(delta).scale(1./count));
+                    let l1=r.l1+delta.re.hypot(delta.im)/count;
+                    r.chart.observe(mean,l1,r.weight,[0.;2])?;
+                    staged.push((i,mean,l1));
+                }
+            }
+            s*=3;
+        }
+        let edit=self.source.edit_texel(x,y,value)?;
+        w.source_nodes=edit.new_sections;w.corrected_moments=edit.corrected_moments;w.affected_rows=staged.len();
+        for (i,m,l) in staged{self.rows[i].mean=m;self.rows[i].l1=l;}
+        Ok(w)
+    }
+}
+#[cfg(test)]
+mod directional_tests{
+    use super::*;
+    #[test]fn character_and_directional_resident(){
+        let c=SourceCell{x:0,y:0,side:81};
+        let source=MomentSource::new(&[WaveSection::Uniform(real(1.))],0,4,0).unwrap();
+        let (m,_,w)=source.character(c,[123.,-83.],100).unwrap();
+        let mut direct=Complex::default();
+        for y in 0..81{for x in 0..81{
+            direct=direct.add(Complex::cis(123.*((2.*x as f64+1.)/81.-1.)-83.*((2.*y as f64+1.)/81.-1.)).scale(1./6561.));
+        }}
+        assert!(m.sub(direct).power().sqrt()<1e-12);assert_eq!(w.summaries,5);
+        let d=DirectionalDemand{cell:c,receiver_center:[10.,0.],receiver_half:[0.0001;2],gap:10.,wavelength:0.001,tolerance:0.001};
+        let (mut r,w)=DirectionalResident::new(source,[0.;2],[0.0001;2],&[d,d],100).unwrap();
+        assert_eq!(w.unique_queries,1);
+        let old=r.observe(0,[0.;2]).unwrap();
+        let e=r.edit_texel(0,0,real(-1.)).unwrap();assert_eq!(e.affected_rows,2);
+        assert_eq!(r.generation(),1);
+        let new=r.observe(0,[0.;2]).unwrap();
+        assert!(old.field.sub(new.field).power()>0.);
+        assert_eq!(new.field.re,r.observe(1,[0.;2]).unwrap().field.re);
+    }
+}
