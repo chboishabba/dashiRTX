@@ -237,7 +237,7 @@ mod textured_tests{
 // Every pair is a rectangle of that lattice times a disjoint source cell.
 // Contributions are accumulated at receiver-tree nodes, then propagated
 // once along the tree. No per-pair expansion into all covered pixels.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,BTreeSet};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct ReceiverPatch {
     pub receiver:Rect,pub rgb:[Bound;3],pub tolerance_met:bool,
@@ -350,7 +350,7 @@ impl Region {
             }
             nodes[id].local=add_rgb(nodes[id].local,rgb);w.retained_pairs+=1;
             support[task].pair=pairs.len();
-            pairs.push(RetainedPair{receiver:id,cell:c,source:s,kernel:bound,rgb});
+            pairs.push(RetainedPair{receiver:id,cell:c,source:s,kernel:bound,rgb,task});
         }
         // Accumulate all ancestor contributions once, producing a disjoint
         // receiver cover; no dense image is needed to publish this receipt.
@@ -413,7 +413,7 @@ mod joint_tests{
 // and the exact mass cache. Geometry changes keep the cut sound, but may
 // make its previous tolerance inadmissible. Rebuild/refine is explicit.
 #[derive(Clone,Copy)]
-struct RetainedPair{receiver:usize,cell:SourceCell,source:Rect,kernel:Bound,rgb:[Bound;3]}
+struct RetainedPair{receiver:usize,cell:SourceCell,source:Rect,kernel:Bound,rgb:[Bound;3],task:usize}
 // Acquisition task tree: parent support encloses every descendant. No
 // separate spatial index build or per-blocker link materialization.
 #[derive(Clone,Copy)]
@@ -447,15 +447,14 @@ pub struct ResidentWork{
 }
 pub struct JointResident{
     region:Region,texture:SourceTexture,cut:JointCut,tolerance:i128,
-    incidence:BTreeMap<SourceCell,Vec<usize>>,geometry_generation:u64,
+    incidence:BTreeMap<SourceCell,BTreeSet<usize>>,dirty:BTreeSet<usize>,geometry_generation:u64,
 }
 impl JointResident{
     pub fn new(region:Region,texture:SourceTexture,tolerance:i128,max_pairs:usize)
         ->Result<(Self,JointWork),&'static str>{
         let (cut,w)=region.build_joint(&texture,tolerance,max_pairs)?;
-        let mut incidence=BTreeMap::<SourceCell,Vec<usize>>::new();
-        for (i,p) in cut.pairs.iter().enumerate(){incidence.entry(p.cell).or_default().push(i);}
-        Ok((Self{region,texture,cut,tolerance,incidence,geometry_generation:0},w))
+        let mut x=Self{region,texture,cut,tolerance,incidence:BTreeMap::new(),dirty:BTreeSet::new(),geometry_generation:0};
+        x.index_cut();Ok((x,w))
     }
     pub fn geometry_generation(&self)->u64{self.geometry_generation}
     pub fn source_generation(&self)->u64{self.texture.generation()}
@@ -469,6 +468,7 @@ impl JointResident{
     fn replace_pair(&mut self,id:usize,kernel:Bound,rgb:[Bound;3]){
         let p=&mut self.cut.pairs[id];let n=&mut self.cut.nodes[p.receiver];
         n.local=replace_rgb(n.local,p.rgb,rgb);p.kernel=kernel;p.rgb=rgb;
+        self.refresh_dirty(id);
     }
     /// One source texel edit, no geometry re-evaluation. Update every
     /// cached ancestor (including nonterminal cached queries) and every
@@ -557,14 +557,10 @@ impl JointResident{
         for (id,k,rgb) in updates{self.replace_pair(id,k,rgb);}
         Ok(w)
     }
-    /// Explicit same-target reacquisition if the retained cut no longer
-    /// meets tolerance. Rebuild is staged; a budget-limited sound result
-    /// may still be unresolved.
-    pub fn refine(&mut self,max_pairs:usize)->Result<JointWork,&'static str>{
+    /// Explicit cold rebuild/comparator, including index setup.
+    pub fn rebuild(&mut self,max_pairs:usize)->Result<JointWork,&'static str>{
         let (cut,w)=self.region.build_joint(&self.texture,self.tolerance,max_pairs)?;
-        let mut incidence=BTreeMap::<SourceCell,Vec<usize>>::new();
-        for (i,p) in cut.pairs.iter().enumerate(){incidence.entry(p.cell).or_default().push(i);}
-        self.cut=cut;self.incidence=incidence;Ok(w)
+        self.cut=cut;self.index_cut();Ok(w)
     }
 }
 #[cfg(test)]
@@ -649,6 +645,176 @@ mod joint_resident_replay_tests{
             let rgb=v.patches[0].rgb;
             assert!(rgb[0].width()<=rgb[0].lo/20);
             if let Some(b)=baseline{assert_eq!(rgb,b);}else{baseline=Some(rgb);}
+        }
+    }
+}
+
+
+
+// Local refinement of the existing acquisition tree, with stable pair slots.
+// The first child reuses the removed pair's slot; every other child appends.
+// No tombstones, no whole-cut reindex, no re-evaluation of the old parent.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct RefineWork {
+    pub candidates:usize,pub new_pair_tests:usize,pub blocker_tests:usize,
+    pub source_reads:usize,pub source_node_visits:usize,pub source_references:usize,
+    pub source_splits:usize,pub receiver_splits:usize,pub new_receiver_nodes:usize,
+    pub pending_refinable:usize,pub retained_pairs:usize,pub support_nodes:usize,
+}
+impl JointResident {
+    fn allowance(&self,c:SourceCell)->i128{
+        let root=3i128.pow(self.texture.depth() as u32);
+        mul_mean(self.tolerance,c.side as i128*c.side as i128,root*root,false)
+    }
+    fn refresh_dirty(&mut self,id:usize){
+        let p=self.cut.pairs[id];
+        let splittable=p.cell.side>1||split_samples(self.cut.nodes[p.receiver].rect).is_some();
+        if splittable&&rgb_width(p.rgb)>self.allowance(p.cell){self.dirty.insert(id);}
+        else{self.dirty.remove(&id);}
+    }
+    fn index_cut(&mut self){
+        self.incidence.clear();self.dirty.clear();
+        for id in 0..self.cut.pairs.len(){
+            let p=self.cut.pairs[id];self.incidence.entry(p.cell).or_default().insert(id);
+            self.refresh_dirty(id);
+        }
+    }
+    pub fn pending_refinement(&self)->usize{self.dirty.len()}
+    /// max_pairs is the total retained acquisition-tree capacity, not a
+    /// demand to spend that many new tests. A smaller budget never evicts
+    /// a sound existing cut. Irreducible leaves stay retained and can fail
+    /// publication tolerance even when this queue is empty.
+    pub fn refine(&mut self,max_pairs:usize)->Result<RefineWork,&'static str>{
+        if max_pairs==0||max_pairs>1_000_000{return Err("joint budget")}
+        let mut w=RefineWork::default();let mut deferred=Vec::new();
+        while self.cut.support.len()<max_pairs{
+            let Some(id)=self.dirty.pop_first()else{break};
+            w.candidates+=1;
+            let free=max_pairs-self.cut.support.len();
+            match self.split_retained(id,free,&mut w){
+                Ok(true)=>{},
+                Ok(false)=>deferred.push(id),
+                Err(e)=>{
+                    self.dirty.insert(id);self.dirty.extend(deferred);
+                    return Err(e)
+                }
+            }
+        }
+        self.dirty.extend(deferred);
+        w.pending_refinable=self.dirty.len();w.retained_pairs=self.cut.pairs.len();
+        w.support_nodes=self.cut.support.len();Ok(w)
+    }
+    fn split_retained(&mut self,id:usize,free:usize,w:&mut RefineWork)->Result<bool,&'static str>{
+        let old=self.cut.pairs[id];let p=self.cut.nodes[old.receiver].rect;let c=old.cell;
+        let rec=split_samples(p);
+        let ps=(p.hi[0]-p.lo[0]).max(p.hi[1]-p.lo[1]);
+        let ss=(old.source.hi[0]-old.source.lo[0]).max(old.source.hi[1]-old.source.lo[1]);
+        let can_src=c.side>1;
+        let choose_rec=rec.is_some()&&free>=2&&(!can_src||ps>=ss||free<9);
+        let mut items=Vec::new();let mut new_nodes=Vec::new();
+        if choose_rec{
+            let rects=rec.expect("receiver split");
+            let ids=if let Some(ids)=self.cut.nodes[old.receiver].children{ids}else{
+                let k=self.cut.nodes.len();new_nodes.extend(rects);[k,k+1]
+            };
+            for j in 0..2{items.push((ids[j],rects[j],c));}
+        }else if can_src&&free>=9{
+            let t=c.side/3;
+            for j in 0..3{for i in 0..3{
+                items.push((old.receiver,p,SourceCell{x:c.x+i*t,y:c.y+j*t,side:t}));
+            }}
+        }else{return Ok(false)}
+        let side=3u32.pow(self.texture.depth() as u32);
+        let step=std::array::from_fn::<_,2,_>(|i|(self.region.source.hi[i]-self.region.source.lo[i])/side as i64);
+        let first=self.cut.support.len();let mut staged=Vec::new();let mut cache=BTreeMap::new();
+        // Stage the complete child cover before removing the parent.
+        // An error leaves this individual split unchanged.
+        for (j,(receiver,rect,cell)) in items.into_iter().enumerate(){
+            let src=Rect{lo:std::array::from_fn(|i|self.region.source.lo[i]+[cell.x,cell.y][i] as i64*step[i]),
+                hi:std::array::from_fn(|i|self.region.source.lo[i]+([cell.x,cell.y][i]+cell.side) as i64*step[i])};
+            w.new_pair_tests+=1;
+            let kernel=self.region.cell_at(rect,src,&mut w.blocker_tests);
+            let rgb=if kernel.hi==0{zero_rgb()}else{
+                w.source_references+=1;
+                let mass=if let Some(v)=self.cut.cache.get(&cell).or_else(||cache.get(&cell)){*v}else{
+                    let (v,n)=self.texture.sum(cell)?;w.source_reads+=1;w.source_node_visits+=n;
+                    cache.insert(cell,v);v
+                };
+                weighted_rgb(kernel,mass,cell)
+            };
+            staged.push((rect,RetainedPair{receiver,cell,source:src,kernel,rgb,task:first+j}));
+        }
+        // Commit exact additive replacement, update only local incidence.
+        self.cut.nodes[old.receiver].local=replace_rgb(self.cut.nodes[old.receiver].local,old.rgb,zero_rgb());
+        let ids=self.incidence.get_mut(&old.cell).expect("retained incidence");
+        assert!(ids.remove(&id));
+        if ids.is_empty(){self.incidence.remove(&old.cell);}
+        if !new_nodes.is_empty(){
+            let k=self.cut.nodes.len();self.cut.nodes[old.receiver].children=Some([k,k+1]);
+            w.new_receiver_nodes+=new_nodes.len();
+            for rect in new_nodes{self.cut.nodes.push(ReceiverNode{rect,local:zero_rgb(),children:None});}
+        }
+        self.cut.support[old.task].first=first;
+        self.cut.support[old.task].children=staged.len();
+        self.cut.cache.extend(cache);
+        if choose_rec{w.receiver_splits+=1}else{w.source_splits+=1}
+        for (j,(rect,p)) in staged.into_iter().enumerate(){
+            let slot=if j==0{self.cut.pairs[id]=p;id}else{
+                let slot=self.cut.pairs.len();self.cut.pairs.push(p);slot
+            };
+            self.cut.support.push(PairSupport{receiver:rect,source:p.source,first:0,children:0,pair:slot});
+            self.cut.nodes[p.receiver].local=add_rgb(self.cut.nodes[p.receiver].local,p.rgb);
+            self.incidence.entry(p.cell).or_default().insert(slot);
+            self.refresh_dirty(slot);
+        }
+        Ok(true)
+    }
+}
+#[cfg(test)]
+mod local_refinement_tests{
+    use super::*;
+    use crate::optical_chart::TextureNode;
+    #[test]fn local_refinement_preserves_cover_and_reopens_after_edits(){
+        let p=Rect{lo:[0,0],hi:[7,0]};let s=Rect{lo:[-3,-3],hi:[6,6]};
+        let t=SourceTexture::new(1,2,&[TextureNode::Uniform([0;3])],0).unwrap();
+        let r=Region::new(p,s,20,vec![]).unwrap();
+        let(mut x,_)=JointResident::new(r,t,SCALE/1000,1).unwrap();
+        assert_eq!(x.pending_refinement(),0);
+        x.edit_texel(0,0,[255;3]).unwrap();
+        assert_eq!(x.pending_refinement(),1);
+        x.refine(29).unwrap();
+        x.edit_texel(8,8,[255;3]).unwrap();
+        let old_count=x.cut.support.len();
+        let old=x.cut.pairs.clone();let stable:Vec<_>=(0..old.len()).filter(|&i|
+            rgb_width(old[i].rgb)<=x.allowance(old[i].cell)).collect();
+        let w=x.refine(old_count+20).unwrap();
+        assert!(w.new_pair_tests<=20);assert_eq!(x.cut.support.len(),old_count+w.new_pair_tests);
+        for i in stable{
+            assert_eq!(old[i].cell,x.cut.pairs[i].cell);
+            assert_eq!(old[i].task,x.cut.pairs[i].task);
+            assert_eq!(old[i].rgb,x.cut.pairs[i].rgb);
+        }
+        for j in 0..3{
+            if j==1{x.edit_blocker(0,Some(Blocker{z:10,rect:Rect{lo:[0,0],hi:[2,2]}})).unwrap();}
+            if j==2{x.edit_blocker(0,None).unwrap();x.edit_texel(8,8,[0;3]).unwrap();}
+            let mut seen=BTreeSet::new();let mut totals=vec![zero_rgb();x.cut.nodes.len()];
+            for (i,q) in x.cut.pairs.iter().enumerate(){
+                let p=x.cut.nodes[q.receiver].rect;
+                assert_eq!(x.cut.support[q.task].pair,i);assert_eq!(x.cut.support[q.task].children,0);
+                assert!(x.incidence[&q.cell].contains(&i));
+                let k=x.region.cell_at(p,q.source,&mut 0);
+                assert_eq!(k,q.kernel);assert_eq!(q.rgb,weighted_rgb(k,x.texture.sum(q.cell).unwrap().0,q.cell));
+                totals[q.receiver]=add_rgb(totals[q.receiver],q.rgb);
+                for px in p.lo[0]..=p.hi[0]{for py in p.lo[1]..=p.hi[1]{
+                    for sx in q.cell.x..q.cell.x+q.cell.side{for sy in q.cell.y..q.cell.y+q.cell.side{
+                        assert!(seen.insert((px,py,sx,sy)));
+                    }}
+                }}
+            }
+            assert_eq!(seen.len(),8*81);
+            assert_eq!(x.incidence.values().map(|v|v.len()).sum::<usize>(),x.pair_count());
+            for (i,n) in x.cut.nodes.iter().enumerate(){assert_eq!(n.local,totals[i]);}
+            x.refine(x.cut.support.len()+20).unwrap();
         }
     }
 }
