@@ -157,6 +157,15 @@ mod tests{
         let cert=state.pass_alive(Color::Black);assert!(cert.contains(0)&&cert.recheck(&state));
         assert_eq!(cert.regions().iter().map(Vec::len).collect::<Vec<_>>(),vec![2,2]);
         assert!(state.two_eye_certificate(0).is_none());
+        let witness=cert.geometry_witness(&state).unwrap();assert!(witness.verify(&state));
+        for chain in &witness.chains{for &(root,_) in &chain.tree{for v in &chain.vital{
+            for &(q,p) in &v.incidence{
+                let path=witness.vital_path(root,v.region,q).unwrap();
+                assert_eq!(path.first(),Some(&root));assert_eq!(path.last(),Some(&p));
+            }
+        }}}
+        let mut broken=witness.clone();broken.chains[0].vital[0].incidence.pop();assert!(!broken.verify(&state));
+        let mut broken=witness.clone();broken.chains[0].vital[1]=broken.chains[0].vital[0].clone();assert!(!broken.verify(&state));
         let q=CaptureQuery::new(state.clone(),0).unwrap();
         assert_eq!(CaptureQuotient::legacy(q.clone(),12).terminal(),None);
         assert_eq!(CaptureQuotient::new(q,12).terminal(),Some(0));
