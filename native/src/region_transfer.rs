@@ -278,6 +278,11 @@ impl Region {
     /// Source mapping and physical limits are those of acquire_textured.
     pub fn acquire_joint(&self,texture:&SourceTexture,tolerance:i128,max_pairs:usize)
         ->Result<JointReceipt,&'static str>{
+        let (cut,work)=self.build_joint(texture,tolerance,max_pairs)?;
+        Ok(cut.publish(tolerance,texture.generation(),work))
+    }
+    fn build_joint(&self,texture:&SourceTexture,tolerance:i128,max_pairs:usize)
+        ->Result<(JointCut,JointWork),&'static str>{
         if tolerance<0||max_pairs==0||max_pairs>1_000_000{return Err("joint budget")}
         let side=3u32.pow(texture.depth() as u32);
         let extent=[self.source.hi[0]-self.source.lo[0],self.source.hi[1]-self.source.lo[1]];
@@ -288,6 +293,7 @@ impl Region {
         let mut pending=vec![(0usize,SourceCell{x:0,y:0,side})];
         let mut cache=BTreeMap::<SourceCell,[u128;3]>::new();
         let mut w=JointWork::default();
+        let mut pairs=Vec::new();
         while let Some((id,c))=pending.pop(){
             w.pair_tests+=1;
             let p=nodes[id].rect;
@@ -335,20 +341,27 @@ impl Region {
                 if can_rec||can_src{w.budget_stops+=1}else{w.irreducible_pairs+=1}
             }
             nodes[id].local=add_rgb(nodes[id].local,rgb);w.retained_pairs+=1;
+            pairs.push(RetainedPair{receiver:id,cell:c,source:s,kernel:bound,rgb});
         }
         // Accumulate all ancestor contributions once, producing a disjoint
         // receiver cover; no dense image is needed to publish this receipt.
-        w.receiver_nodes=nodes.len();let mut todo=vec![(0usize,zero_rgb())];
+        w.receiver_nodes=nodes.len();
+        Ok((JointCut{nodes,pairs,cache},w))
+    }
+}
+impl JointCut{
+    fn publish(&self,tolerance:i128,generation:u64,w:JointWork)->JointReceipt{
+        let mut todo=vec![(0usize,zero_rgb())];
         let mut patches=Vec::new();let mut admitted=true;
         while let Some((id,parent))=todo.pop(){
-            let v=nodes[id];let rgb=add_rgb(parent,v.local);
+            let v=self.nodes[id];let rgb=add_rgb(parent,v.local);
             if let Some(k)=v.children{todo.push((k[1],rgb));todo.push((k[0],rgb));}
             else{
                 let ok=rgb_width(rgb)<=tolerance;admitted&=ok;
                 patches.push(ReceiverPatch{receiver:v.rect,rgb,tolerance_met:ok});
             }
         }
-        Ok(JointReceipt{patches,work:w,source_generation:texture.generation(),tolerance_met:admitted})
+        JointReceipt{patches,work:w,source_generation:generation,tolerance_met:admitted}
     }
 }
 #[cfg(test)]
@@ -383,5 +396,179 @@ mod joint_tests{
             }
             assert_eq!(covered,49);
         }
+    }
+}
+
+
+// Fixed-cut resident: retain structural pairs (including zero/blocked)
+// and the exact mass cache. Geometry changes keep the cut sound, but may
+// make its previous tolerance inadmissible. Rebuild/refine is explicit.
+#[derive(Clone,Copy)]
+struct RetainedPair{receiver:usize,cell:SourceCell,source:Rect,kernel:Bound,rgb:[Bound;3]}
+struct JointCut{
+    nodes:Vec<ReceiverNode>,pairs:Vec<RetainedPair>,cache:BTreeMap<SourceCell,[u128;3]>,
+}
+fn weighted_rgb(kernel:Bound,mass:[u128;3],cell:SourceCell)->[Bound;3]{
+    let n=cell.side as i128*cell.side as i128;
+    mass.map(|m|Bound{lo:mul_mean(kernel.lo,m as i128,n,false),
+        hi:mul_mean(kernel.hi,m as i128,n,true)})
+}
+fn replace_rgb(total:[Bound;3],old:[Bound;3],new:[Bound;3])->[Bound;3]{
+    std::array::from_fn(|i|Bound{lo:total[i].lo-old[i].lo+new[i].lo,
+        hi:total[i].hi-old[i].hi+new[i].hi})
+}
+fn intersects_footprint(p:Rect,s:Rect,gap:i64,b:Blocker)->bool{
+    let d=gap as i128;let z=b.z as i128;let q=d-z;
+    (0..2).all(|i|{
+        let lo=q*p.lo[i] as i128+z*s.lo[i] as i128;
+        let hi=q*p.hi[i] as i128+z*s.hi[i] as i128;
+        hi>=d*b.rect.lo[i] as i128&&lo<=d*b.rect.hi[i] as i128
+    })
+}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct ResidentWork{
+    pub source_node_visits:usize,pub source_reads:usize,pub new_source_nodes:usize,
+    pub incidence_lookups:usize,pub affected_pairs:usize,pub replaced_pairs:usize,
+    pub footprint_tests:usize,pub blocker_tests:usize,pub blocker_records:usize,
+}
+pub struct JointResident{
+    region:Region,texture:SourceTexture,cut:JointCut,tolerance:i128,
+    incidence:BTreeMap<SourceCell,Vec<usize>>,geometry_generation:u64,
+}
+impl JointResident{
+    pub fn new(region:Region,texture:SourceTexture,tolerance:i128,max_pairs:usize)
+        ->Result<(Self,JointWork),&'static str>{
+        let (cut,w)=region.build_joint(&texture,tolerance,max_pairs)?;
+        let mut incidence=BTreeMap::<SourceCell,Vec<usize>>::new();
+        for (i,p) in cut.pairs.iter().enumerate(){incidence.entry(p.cell).or_default().push(i);}
+        Ok((Self{region,texture,cut,tolerance,incidence,geometry_generation:0},w))
+    }
+    pub fn geometry_generation(&self)->u64{self.geometry_generation}
+    pub fn source_generation(&self)->u64{self.texture.generation()}
+    pub fn pair_count(&self)->usize{self.cut.pairs.len()}
+    /// Publication visits the receiver tree once; this cost is separate
+    /// from sparse edits. No pixel materialization required.
+    pub fn publish(&self)->JointReceipt{
+        let w=JointWork{receiver_nodes:self.cut.nodes.len(),retained_pairs:self.cut.pairs.len(),..JointWork::default()};
+        self.cut.publish(self.tolerance,self.texture.generation(),w)
+    }
+    fn replace_pair(&mut self,id:usize,kernel:Bound,rgb:[Bound;3]){
+        let p=&mut self.cut.pairs[id];let n=&mut self.cut.nodes[p.receiver];
+        n.local=replace_rgb(n.local,p.rgb,rgb);p.kernel=kernel;p.rgb=rgb;
+    }
+    /// One source texel edit, no geometry re-evaluation. Update every
+    /// cached ancestor (including nonterminal cached queries) and every
+    /// affected terminal pair. Blocked pairs stay structurally retained.
+    pub fn edit_texel(&mut self,x:u32,y:u32,rgb:[u8;3])->Result<ResidentWork,&'static str>{
+        let (old,visits)=self.texture.sum(SourceCell{x,y,side:1})?;
+        let new=rgb.map(|v|v as u128);
+        let mut w=ResidentWork{source_node_visits:visits,source_reads:1,..ResidentWork::default()};
+        if old==new{return Ok(w)}
+        let mut cache_updates=Vec::new();let mut pair_updates=Vec::new();let mut side=1;
+        for _ in 0..=self.texture.depth(){
+            let c=SourceCell{x:x/side*side,y:y/side*side,side};
+            w.incidence_lookups+=1;
+            let mass=if let Some(m)=self.cut.cache.get(&c){
+                let mut v=*m;
+                for k in 0..3{v[k]=v[k].checked_sub(old[k]).and_then(|a|a.checked_add(new[k])).ok_or("resident mass range")?;}
+                cache_updates.push((c,v));Some(v)
+            }else{None};
+            if let Some(ids)=self.incidence.get(&c){
+                w.affected_pairs+=ids.len();
+                for &id in ids{
+                    let p=self.cut.pairs[id];
+                    if p.kernel.hi==0{continue}
+                    let m=mass.ok_or("missing live source mass")?;
+                    pair_updates.push((id,p.kernel,weighted_rgb(p.kernel,m,c)));
+                }
+            }
+            side*=3;
+        }
+        // SourceTexture preflights capacity and generation before mutation.
+        w.new_source_nodes=self.texture.edit_texel(x,y,rgb)?;
+        // edit_texel performs a second lookup; charge its known traversal.
+        w.source_reads+=1;w.source_node_visits+=visits;
+        for (c,m) in cache_updates{self.cut.cache.insert(c,m);}
+        w.replaced_pairs=pair_updates.len();
+        for (id,k,rgb) in pair_updates{self.replace_pair(id,k,rgb);}
+        Ok(w)
+    }
+    /// Replace/delete a blocker by current slot; append at len. Full
+    /// terminal footprint scan is charged. Only old OR new intersections
+    /// need kernel reacquisition. All changes staged before publication.
+    pub fn edit_blocker(&mut self,slot:usize,new:Option<Blocker>)->Result<ResidentWork,&'static str>{
+        let n=self.region.blockers.len();
+        if slot>n||(slot==n&&new.is_none()){return Err("blocker slot")}
+        let old=self.region.blockers.get(slot).copied();
+        if old==new{return Ok(ResidentWork::default())}
+        let mut blockers=self.region.blockers.clone();
+        match (old,new){
+            (Some(_),Some(b))=>blockers[slot]=b,
+            (Some(_),None)=>{blockers.remove(slot);},
+            (None,Some(b))=>blockers.push(b),
+            (None,None)=>unreachable!(),
+        }
+        let region=Region::new(self.region.receiver,self.region.source,self.region.gap,blockers)?;
+        let generation=self.geometry_generation.checked_add(1).ok_or("geometry generation")?;
+        let mut w=ResidentWork{blocker_records:n+region.blockers.len(),..ResidentWork::default()};
+        let mut cache=BTreeMap::new();let mut updates=Vec::new();
+        for (id,p) in self.cut.pairs.iter().enumerate(){
+            let rec=self.cut.nodes[p.receiver].rect;
+            let mut affected=false;
+            for b in [old,new].into_iter().flatten(){
+                w.footprint_tests+=1;
+                affected|=intersects_footprint(rec,p.source,region.gap,b);
+            }
+            if !affected{continue}
+            w.affected_pairs+=1;
+            let k=region.cell_at(rec,p.source,&mut w.blocker_tests);
+            if k==p.kernel{continue}
+            let rgb=if k.hi==0{zero_rgb()}else{
+                let m=if let Some(m)=self.cut.cache.get(&p.cell).or_else(||cache.get(&p.cell)){*m}else{
+                    let (m,v)=self.texture.sum(p.cell)?;w.source_reads+=1;w.source_node_visits+=v;
+                    cache.insert(p.cell,m);m
+                };
+                weighted_rgb(k,m,p.cell)
+            };
+            updates.push((id,k,rgb));
+        }
+        self.region=region;self.geometry_generation=generation;
+        self.cut.cache.extend(cache);
+        w.replaced_pairs=updates.len();
+        for (id,k,rgb) in updates{self.replace_pair(id,k,rgb);}
+        Ok(w)
+    }
+    /// Explicit same-target reacquisition if the retained cut no longer
+    /// meets tolerance. Rebuild is staged; a budget-limited sound result
+    /// may still be unresolved.
+    pub fn refine(&mut self,max_pairs:usize)->Result<JointWork,&'static str>{
+        let (cut,w)=self.region.build_joint(&self.texture,self.tolerance,max_pairs)?;
+        let mut incidence=BTreeMap::<SourceCell,Vec<usize>>::new();
+        for (i,p) in cut.pairs.iter().enumerate(){incidence.entry(p.cell).or_default().push(i);}
+        self.cut=cut;self.incidence=incidence;Ok(w)
+    }
+}
+#[cfg(test)]
+mod joint_resident_tests{
+    use super::*;
+    use crate::optical_chart::TextureNode;
+    #[test]fn blocked_zero_reopens_with_current_source(){
+        let p=Rect{lo:[0,0],hi:[0,0]};let s=Rect{lo:[-3,-3],hi:[6,6]};
+        let b=Blocker{z:10,rect:Rect{lo:[-3,-3],hi:[6,6]}};
+        let r=Region::new(p,s,20,vec![b]).unwrap();
+        let t=SourceTexture::new(1,2,&[TextureNode::Uniform([0;3])],0).unwrap();
+        let(mut x,_)=JointResident::new(r,t,0,1).unwrap();
+        assert_eq!(x.publish().patches[0].rgb,zero_rgb());
+        assert_eq!(x.pair_count(),1);
+        let e=x.edit_texel(0,0,[255;3]).unwrap();
+        assert_eq!(e.blocker_tests,0);assert_eq!(e.replaced_pairs,0);
+        let g=x.edit_blocker(0,None).unwrap();
+        assert_eq!(g.replaced_pairs,1);assert_eq!(g.source_reads,1);
+        let v=x.publish();assert!(v.patches[0].rgb[0].lo>0);
+        assert!(!v.tolerance_met);
+        let old=v.patches[0].rgb;
+        x.edit_texel(0,0,[0;3]).unwrap();
+        assert_eq!(x.publish().patches[0].rgb,zero_rgb());
+        assert!(old[0].hi>0);
     }
 }
