@@ -248,6 +248,7 @@ pub struct JointWork {
     pub source_reads:usize,pub source_node_visits:usize,pub receiver_nodes:usize,
     pub source_splits:usize,pub receiver_splits:usize,pub retained_pairs:usize,
     pub budget_stops:usize,pub irreducible_pairs:usize,
+    pub envelope_checks:usize,pub envelope_conflicts:usize,
 }
 #[derive(Debug)]
 pub struct JointReceipt {
@@ -256,7 +257,13 @@ pub struct JointReceipt {
 }
 #[derive(Clone,Copy)]
 struct ReceiverNode {
-    rect:Rect,local:[Bound;3],children:Option<[usize;2]>,
+    rect:Rect,local:[Bound;3],children:Option<[usize;2]>,envelope:Option<ReceiverEnvelope>,
+}
+#[derive(Clone,Copy)]
+struct ReceiverEnvelope{revision:[u64;2],rgb:[Bound;3]}
+fn intersect_rgb(a:[Bound;3],b:[Bound;3])->Option<[Bound;3]>{
+    let v=std::array::from_fn(|i|Bound{lo:a[i].lo.max(b[i].lo),hi:a[i].hi.min(b[i].hi)});
+    if v.iter().all(|b|b.lo<=b.hi){Some(v)}else{None}
 }
 fn zero_rgb()->[Bound;3]{[Bound{lo:0,hi:0};3]}
 fn add_rgb(a:[Bound;3],b:[Bound;3])->[Bound;3]{
@@ -289,7 +296,7 @@ impl Region {
         if extent.iter().any(|&v|v%side as i64!=0){return Err("unaligned diffuse texels")}
         let step=extent.map(|v|v/side as i64);
         let root_count=side as i128*side as i128;
-        let mut nodes=vec![ReceiverNode{rect:self.receiver,local:zero_rgb(),children:None}];
+        let mut nodes=vec![ReceiverNode{rect:self.receiver,local:zero_rgb(),children:None,envelope:None}];
         let mut support=vec![PairSupport{receiver:self.receiver,source:self.source,first:0,children:0,pair:0}];
         let mut pending=vec![(0usize,SourceCell{x:0,y:0,side},0usize)];
         let mut cache=BTreeMap::<SourceCell,[u128;3]>::new();
@@ -327,7 +334,7 @@ impl Region {
                 if choose_rec{
                     let kids=if let Some(k)=nodes[id].children{k}else{
                         let k=[nodes.len(),nodes.len()+1];
-                        for rect in rec.expect("splittable receiver"){nodes.push(ReceiverNode{rect,local:zero_rgb(),children:None});}
+                        for rect in rec.expect("splittable receiver"){nodes.push(ReceiverNode{rect,local:zero_rgb(),children:None,envelope:None});}
                         nodes[id].children=Some(k);k
                     };
                     let first=support.len();let seed=support[task];
@@ -359,17 +366,42 @@ impl Region {
     }
 }
 impl JointCut{
-    fn publish(&self,tolerance:i128,generation:u64,geometry_generation:u64,w:JointWork)->JointReceipt{
-        let mut todo=vec![(0usize,zero_rgb())];
-        let mut patches=Vec::new();let mut admitted=true;
-        while let Some((id,parent))=todo.pop(){
-            let v=self.nodes[id];let rgb=add_rgb(parent,v.local);
-            if let Some(k)=v.children{todo.push((k[1],rgb));todo.push((k[0],rgb));}
-            else{
-                let ok=rgb_width(rgb)<=tolerance;admitted&=ok;
-                patches.push(ReceiverPatch{receiver:v.rect,rgb,tolerance_met:ok});
+    // A retained envelope describes the COMPLETE source contribution,
+    // not this node's additive local term. Descendants restrict the same
+    // observation; intersect only after all current terms are accumulated.
+    fn walk_bounds(&self,revision:[u64;2],w:&mut JointWork)->Vec<(usize,[Bound;3],bool)>{
+        let mut todo=vec![(0usize,zero_rgb(),None::<[Bound;3]>,false)];
+        let mut leaves=Vec::new();
+        while let Some((id,parent,mut envelope,mut conflict))=todo.pop(){
+            let v=self.nodes[id];let raw=add_rgb(parent,v.local);
+            if let Some(e)=v.envelope.filter(|e|e.revision==revision){
+                w.envelope_checks+=1;
+                if let Some(prior)=envelope{
+                    if let Some(meet)=intersect_rgb(prior,e.rgb){envelope=Some(meet)}
+                    else{conflict=true;w.envelope_conflicts+=1;envelope=None;}
+                }else{envelope=Some(e.rgb);}
+            }
+            if let Some(k)=v.children{
+                todo.push((k[1],raw,envelope,conflict));todo.push((k[0],raw,envelope,conflict));
+            }else{
+                let rgb=if let Some(e)=envelope{
+                    w.envelope_checks+=1;
+                    if let Some(meet)=intersect_rgb(raw,e){meet}
+                    else{conflict=true;w.envelope_conflicts+=1;raw}
+                }else{raw};
+                // On contradictory certificates refuse admission and expose
+                // the raw bound as diagnostic data, never silently certify.
+                leaves.push((id,rgb,conflict));
             }
         }
+        leaves
+    }
+    fn publish(&self,tolerance:i128,generation:u64,geometry_generation:u64,mut w:JointWork)->JointReceipt{
+        let mut admitted=true;
+        let patches=self.walk_bounds([generation,geometry_generation],&mut w).into_iter().map(|(id,rgb,conflict)|{
+            let ok=!conflict&&rgb_width(rgb)<=tolerance;admitted&=ok;
+            ReceiverPatch{receiver:self.nodes[id].rect,rgb,tolerance_met:ok}
+        }).collect();
         JointReceipt{patches,work:w,source_generation:generation,geometry_generation,tolerance_met:admitted}
     }
 }
@@ -660,6 +692,8 @@ pub struct RefineWork {
     pub source_reads:usize,pub source_node_visits:usize,pub source_references:usize,
     pub source_splits:usize,pub receiver_splits:usize,pub new_receiver_nodes:usize,
     pub pending_refinable:usize,pub retained_pairs:usize,pub support_nodes:usize,
+    pub snapshot_nodes:usize,pub snapshot_patches:usize,pub envelope_checks:usize,
+    pub envelope_conflicts:usize,pub already_admitted:bool,
 }
 impl JointResident {
     fn allowance(&self,c:SourceCell)->i128{
@@ -687,6 +721,20 @@ impl JointResident {
     pub fn refine(&mut self,max_pairs:usize)->Result<RefineWork,&'static str>{
         if max_pairs==0||max_pairs>1_000_000{return Err("joint budget")}
         let mut w=RefineWork::default();let mut deferred=Vec::new();
+        if self.cut.support.len()<max_pairs&&!self.dirty.is_empty(){
+            let revision=[self.texture.generation(),self.geometry_generation];
+            let mut measure=JointWork::default();
+            let leaves=self.cut.walk_bounds(revision,&mut measure);
+            w.snapshot_nodes=self.cut.nodes.len();w.snapshot_patches=leaves.len();
+            w.envelope_checks=measure.envelope_checks;w.envelope_conflicts=measure.envelope_conflicts;
+            if measure.envelope_conflicts!=0{return Err("contradictory receiver envelopes")}
+            w.already_admitted=leaves.iter().all(|(_,rgb,_)|rgb_width(*rgb)<=self.tolerance);
+            if w.already_admitted{
+                w.pending_refinable=self.dirty.len();w.retained_pairs=self.cut.pairs.len();
+                w.support_nodes=self.cut.support.len();return Ok(w)
+            }
+            for (id,rgb,_) in leaves{self.cut.nodes[id].envelope=Some(ReceiverEnvelope{revision,rgb});}
+        }
         while self.cut.support.len()<max_pairs{
             let Some(id)=self.dirty.pop_first()else{break};
             w.candidates+=1;
@@ -752,7 +800,7 @@ impl JointResident {
         if !new_nodes.is_empty(){
             let k=self.cut.nodes.len();self.cut.nodes[old.receiver].children=Some([k,k+1]);
             w.new_receiver_nodes+=new_nodes.len();
-            for rect in new_nodes{self.cut.nodes.push(ReceiverNode{rect,local:zero_rgb(),children:None});}
+            for rect in new_nodes{self.cut.nodes.push(ReceiverNode{rect,local:zero_rgb(),children:None,envelope:None});}
         }
         self.cut.support[old.task].first=first;
         self.cut.support[old.task].children=staged.len();
@@ -833,7 +881,9 @@ mod refinement_rounding_tests{
         let w=resident.refine(10).unwrap();
         assert_eq!(w.new_pair_tests,9);
         let receipt=resident.publish();
-        assert_eq!(receipt.patches[0].rgb,[Bound{lo:0,hi:9};3]);
+        assert_eq!(resident.cut.nodes[0].local,[Bound{lo:0,hi:9};3]);
+        assert_eq!(receipt.patches[0].rgb,[Bound{lo:2,hi:3};3]);
+        assert_eq!(receipt.work.envelope_conflicts,0);
         assert!(!receipt.tolerance_met);
         assert_eq!(resident.pending_refinement(),0);
     }
