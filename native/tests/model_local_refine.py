@@ -63,6 +63,10 @@ for trial in range(60):
         t,s=refine(a,r.choice([0,2,9,18,40]));assert len(a.tree)==old+t
         for i in keep:assert tuple(a.pairs[i])==before[i];stats['preserved_pairs']+=1
         c,n=a.verify(j==4);stats['replay_checks']+=c;stats['quadrature_checks']+=n;stats['partition_entries']+=cover(a);stats['new_tests']+=t;stats['splits']+=s;stats['rounds']+=1;stats['existing_tree_nodes']+=old
-# Outward rounding obstruction: constant integrand with exact mass 1/9 per child.
-assert -(-1//9)*9==9 and -(-9//9)==1
-print(dict(stats));print('rounding negative control: parent [0,1], 9 child intervals [0,1] -> [0,9]')
+# Literal Q40 geometry: a 3x3 source at gap 2,000,000, unit radiance.
+p=(0,0,0,0);z=2_000_000
+coarse=kernel(p,(0,0,3,3),z,[])
+fine=(0,0)
+for x,y in product(range(3),repeat=2):fine=add(fine,kernel(p,(x,y,x+1,y+1),z,[]))
+assert coarse==(2,3) and fine==(0,9)
+print(dict(stats));print('literal Q40 rounding negative control:',coarse,'->',fine)
