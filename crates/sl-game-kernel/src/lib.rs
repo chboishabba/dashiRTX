@@ -26,6 +26,7 @@ pub mod go_spectral;
 pub mod go_protocol;
 pub mod go_proof;
 pub mod go_oracle;
+pub mod go_witness;
 
 pub const LIMIT: i32 = 1_000_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
