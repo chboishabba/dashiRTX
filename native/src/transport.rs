@@ -231,6 +231,12 @@ impl Kernel{
             if !self.scene.get(id).is_some_and(|q|p.same_geometry(q)){changed.push(p);}
         }
         let mut rows=BTreeSet::new();
+        // The operator owns fixed quadrature sites and coefficients. A
+        // moved/deleted/inserted site-bound primitive cannot masquerade as
+        // an ordinary moving blocker. Refuse before any state mutation.
+        if changed.iter().any(|p|self.ids.contains_key(&p.id())){
+            return Err("site-bound geometry changed; rebuild quadrature");
+        }
         if !changed.is_empty(){
             for e in &mut self.edges{
                 let a=self.sites[e.from].point;let b=self.sites[e.to].point;
@@ -502,6 +508,16 @@ mod tests{
         assert_eq!(v.samples(),k.present(&f,[0;3]).unwrap().as_slice());
         k.set_emissions(&[(1,[50000;3])]).unwrap();k.set_emissions(&[(1,[40000;3])]).unwrap();
         assert!(v.apply(&f,&k).is_err());
+    }
+    #[test]fn moved_site_refuses_stale_quadrature(){
+        let c=Camera{origin:[0;3],focal:40,cx:10,cy:10,width:21,height:21};
+        let mut t=Triangle{id:1,vertices:[[-3,-3,20],[3,-3,20],[0,3,20]],rgb:[1;3]};
+        let(mut f,_)=Frame::new(c,Scene::mixed([Primitive::Triangle(t)]).unwrap()).unwrap();
+        let(mut k,_)=Kernel::new(&f,vec![Site{id:1,point:[0,0,20],emission:[500;3]}],&[],0).unwrap();
+        let revision=k.revision();t.vertices.iter_mut().for_each(|p|p[0]+=1);
+        f.edit(&[Edit::Upsert(Primitive::Triangle(t))]).unwrap();
+        assert!(k.sync_geometry(&f).is_err());assert_eq!(k.revision(),revision);
+        assert!(k.present(&f,[0;3]).is_err());
     }
     #[test]fn refine_budget_and_sparse_layers_match_fixed_depth(){
         let f=frame();let s=sites();let mut l=links();
