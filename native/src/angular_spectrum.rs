@@ -104,3 +104,133 @@ mod tests {
         assert!(out.iter().zip(&input).all(|(a,b)|err(*a,b.scale(decay))<1e-10));
     }
 }
+
+
+// Regional scalar diffraction chart, sibling of the periodic FFT producer.
+// Exact target: first Rayleigh-Sommerfeld half-space kernel
+// - (1/2pi) d_z [exp(ikr)/r], with exp(-i omega t) convention.
+// Internal moments factor out common exp(ikz) and k/(2pi z);
+// observe restores both before returning physical amplitude.
+// The analytical error budget does not certify floating-point rounding,
+// sampling/continuum quadrature, masks, or vector Maxwell boundary data.
+#[derive(Clone,Copy,Debug)]
+pub struct RegionalSample {
+    /// Coordinates normalized separately by the corresponding half widths.
+    pub uv:[f64;2],
+    /// Complex amplitude times quadrature weight (same area units as kernel).
+    pub field:Complex,
+}
+#[derive(Debug)]
+pub struct RegionalWave {
+    q:f64,source:[f64;2],receiver:[f64;2],
+    terms:Vec<(usize,usize,Complex)>,degree:usize,error:f64,
+    scale:f64,carrier:Complex,
+}
+pub struct RegionalMoments<'a>{
+    chart:&'a RegionalWave,values:Vec<Complex>,l1:f64,pub source_terms:usize,
+}
+#[derive(Clone,Copy,Debug)]
+pub struct RegionalObservation{
+    pub field:Complex,
+    /// Analytical bound for exact-real arithmetic, evaluated numerically.
+    /// Excludes quadrature and floating-point errors; NOT a machine certificate.
+    pub model_error:f64,
+    pub terms:usize,
+}
+impl RegionalWave{
+    /// Coaxial parallel rectangles with half widths (possibly zero for a
+    /// line or point quadrature). Select minimal polynomial degree in this
+    /// chart family using geometry alone, no pairwise kernel sampling.
+    /// tolerance is normalized pointwise kernel error, not relative error
+    /// of a possibly cancelled detector amplitude.
+    pub fn new(source:[f64;2],receiver:[f64;2],z:f64,wavelength:f64,tolerance:f64,max_degree:usize)
+      ->Result<Self,&'static str>{
+        if ![z,wavelength,tolerance].iter().all(|v|v.is_finite())||z<=0.||wavelength<=0.||
+            tolerance<=0.||max_degree>32||source.iter().chain(receiver.iter()).any(|v|!v.is_finite()||*v<0.){
+            return Err("regional wave domain")
+        }
+        let q=TAU*(z/wavelength);
+        let source=source.map(|x|x/z);let receiver=receiver.map(|x|x/z);
+        let span=(source[0]+receiver[0]).powi(2)+(source[1]+receiver[1]).powi(2);
+        let t=[q*source[0]*receiver[0],q*source[1]*receiver[1]];
+        let tau=t[0]+t[1];
+        let scale=(1./wavelength)/z;
+        if !q.is_finite()||q<=0.||!span.is_finite()||!tau.is_finite()||
+            !scale.is_finite()||scale<=0.||tau>16.||q>1e12{return Err("regional wave range")}
+        // |normalized RS - normalized Fresnel| <=
+        // 1/q + s/(1+s) + min(2, q*s^2/8), s=|x-y|²/z².
+        let base=1./q+span/(1.+span)+(q*span*span/8.).min(2.);
+        let mut degree=0;let mut tail=tau;
+        while base+tail>tolerance&&degree<max_degree{
+            degree+=1;tail*=tau/(degree+1) as f64;
+        }
+        if !base.is_finite()||base+tail>tolerance{return Err("regional wave needs refinement")}
+        let mut cx=vec![Complex{re:1.,im:0.}];let mut cy=cx.clone();
+        for i in 1..=degree{
+            cx.push(cx[i-1].mul(Complex{re:0.,im:-t[0]/i as f64}));
+            cy.push(cy[i-1].mul(Complex{re:0.,im:-t[1]/i as f64}));
+        }
+        let mut terms=Vec::new();
+        for p in 0..=degree{for r in 0..=degree-p{terms.push((p,r,cx[p].mul(cy[r])));}}
+        Ok(Self{q,source,receiver,terms,degree,error:base+tail,scale,carrier:Complex::cis(q)})
+    }
+    pub fn rank(&self)->usize{self.terms.len()}
+    pub fn degree(&self)->usize{self.degree}
+    pub fn kernel_model_error(&self)->f64{self.error}
+    fn valid_uv(uv:[f64;2])->bool{uv.iter().all(|v|v.is_finite()&&v.abs()<=1.)}
+    fn basis(&self,uv:[f64;2],width:[f64;2])->(Vec<f64>,Vec<f64>,Complex){
+        let mut x=vec![1.;self.degree+1];let mut y=x.clone();
+        for i in 1..=self.degree{x[i]=x[i-1]*uv[0];y[i]=y[i-1]*uv[1];}
+        let chirp=Complex::cis(self.q*0.5*((uv[0]*width[0]).powi(2)+(uv[1]*width[1]).powi(2)));
+        (x,y,chirp)
+    }
+    /// Source-side acquisition paid once for this chart, independent of
+    /// detector count. Source moments are phase-sensitive, not RGB means.
+    pub fn moments(&self,samples:&[RegionalSample])->Result<RegionalMoments<'_>,&'static str>{
+        let source_terms=samples.len().checked_mul(self.rank()).ok_or("moment count")?;
+        let mut values=vec![Complex::default();self.rank()];let mut l1=0.;
+        for s in samples{
+            if !Self::valid_uv(s.uv)||!s.field.finite(){return Err("regional source")}
+            let (x,y,phase)=self.basis(s.uv,self.source);
+            let field=phase.mul(s.field);l1+=s.field.re.hypot(s.field.im);
+            for (v,&(p,r,_)) in values.iter_mut().zip(&self.terms){*v=v.add(field.scale(x[p]*y[r]));}
+        }
+        if !l1.is_finite()||!values.iter().all(|x|x.finite()){return Err("moment range")}
+        Ok(RegionalMoments{chart:self,values,l1,source_terms})
+    }
+}
+impl RegionalMoments<'_>{
+    pub fn observe(&self,uv:[f64;2])->Result<RegionalObservation,&'static str>{
+        let c=self.chart;
+        if !RegionalWave::valid_uv(uv){return Err("regional receiver")}
+        let (x,y,phase)=c.basis(uv,c.receiver);
+        let mut out=Complex::default();
+        for (&v,&(p,r,a)) in self.values.iter().zip(&c.terms){out=out.add(a.mul(v).scale(x[p]*y[r]));}
+        let field=Complex{re:0.,im:-1.}.mul(phase).mul(out).mul(c.carrier).scale(c.scale);
+        let model_error=c.error*self.l1*c.scale;
+        if !field.finite()||!model_error.is_finite(){return Err("regional observation range")}
+        Ok(RegionalObservation{field,model_error,terms:c.rank()})
+    }
+}
+#[cfg(test)]
+mod regional_wave_tests{
+    use super::*;
+    #[test] fn coherent_moments_vs_complete_derivative_kernel(){
+        let z=10.;let lambda=0.001;let widths=[0.01,0.01];
+        let c=RegionalWave::new(widths,widths,z,lambda,0.001,16).unwrap();
+        let samples:Vec<_>=(0..81).map(|i|RegionalSample{uv:[(i%9) as f64/4.-1.,(i/9) as f64/4.-1.],
+            field:Complex::cis(i as f64*0.7)}).collect();
+        let m=c.moments(&samples).unwrap();
+        for uv in [[0.,0.],[-1.,1.],[0.21,-0.56]]{
+            let obs=m.observe(uv).unwrap();let mut exact=Complex::default();
+            for s in &samples{
+                let dx=widths[0]*(uv[0]-s.uv[0]);let dy=widths[1]*(uv[1]-s.uv[1]);
+                let r=(z*z+dx*dx+dy*dy).sqrt();let k=TAU/lambda;
+                let h=Complex{re:1.,im:-k*r}.mul(Complex::cis(k*r)).scale(z/(TAU*r*r*r));
+                exact=exact.add(h.mul(s.field));
+            }
+            assert!(obs.field.sub(exact).power().sqrt()<=obs.model_error+1e-7);
+        }
+        assert!(RegionalWave::new([5.,5.],[5.,5.],z,lambda,0.001,16).is_err());
+    }
+}
