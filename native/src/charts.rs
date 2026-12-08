@@ -1,7 +1,8 @@
 //! Causal block predictor charts with balanced ternary residual planes.
 //! Exact wire bytes; zero distortion. Support masks and gated compact signs
 //! are the codec, not a flat 27-symbol stream. No ANS, GPU or speed claim.
-use crate::transport::LitSample;
+use crate::transport::{LitSample,LitView};
+use std::collections::BTreeMap;
 const BLOCK:usize=64;
 const MAX_BYTES:usize=4096*4096*3;
 const MAGIC:&[u8;4]=b"DRT1";
@@ -132,27 +133,116 @@ pub fn decode(packet:&[u8],refs:&[Reference<'_>])->Result<(u64,Vec<u8>),&'static
         let ri=r.byte()? as usize;let p=named.get(ri).ok_or("bad reference index")?;
         let p=&p.bytes[offset..offset+len];
         if tag==1{out.extend_from_slice(p);continue;}
-        if tag==2{
-            let mask=r.mask(len)?;if mask==0{return Err("empty sparse chart");}
-            for(i,&b)in p.iter().enumerate(){out.push(if mask&(1u64<<i)!=0{r.byte()?}else{b});}
-            continue;
-        }
-        let plane=r.byte()?;if plane==0||plane&0xc0!=0{return Err("invalid trit planes");}
-        let mut residual=[0i16;BLOCK];let mut power=1i16;
-        for k in 0..6{
-            if plane&(1<<k)!=0{
-                let mut active=r.mask(len)?;if active==0{return Err("empty active plane");}
-                let signs=r.mask(active.count_ones() as usize)?;let mut j=0usize;
-                while active!=0{let i=active.trailing_zeros() as usize;active&=active-1;
-                    residual[i]+=if signs&(1u64<<j)!=0{-power}else{power};j+=1;}
-            }power*=3;
-        }
-        for(i,&b)in p.iter().enumerate(){
-            out.push(u8::try_from(b as i16+residual[i]).map_err(|_|"residual outside byte range")?);
-        }
+        out.extend_from_slice(&read_residual(&mut r,tag,p)?);
     }
     if r.pos!=packet.len(){return Err("trailing packet bytes");}Ok((generation,out))
 }
+/// Shared sparse and ternary block parser, relative to the trusted
+/// reference slice. Decoder rejects out-of-range and noncanonical padding.
+fn read_residual(r:&mut Reader<'_>,tag:u8,p:&[u8])->Result<Vec<u8>,&'static str>{
+    let len=p.len();let mut out=Vec::with_capacity(len);
+    if tag==2{
+        let mask=r.mask(len)?;if mask==0{return Err("empty sparse chart");}
+        for(i,&b)in p.iter().enumerate(){out.push(if mask&(1u64<<i)!=0{r.byte()?}else{b});}
+        return Ok(out);
+    }
+    if tag!=3{return Err("reserved residual chart");}
+    let plane=r.byte()?;if plane==0||plane&0xc0!=0{return Err("invalid trit planes");}
+    let mut residual=[0i16;BLOCK];let mut power=1i16;
+    for k in 0..6{
+        if plane&(1<<k)!=0{
+            let mut active=r.mask(len)?;if active==0{return Err("empty active plane");}
+            let signs=r.mask(active.count_ones() as usize)?;let mut j=0usize;
+            while active!=0{let i=active.trailing_zeros() as usize;active&=active-1;
+                residual[i]+=if signs&(1u64<<j)!=0{-power}else{power};j+=1;}
+        }power*=3;
+    }
+    for(i,&b)in p.iter().enumerate(){
+        out.push(u8::try_from(b as i16+residual[i]).map_err(|_|"residual outside byte range")?);
+    }Ok(out)
+}
+#[derive(Clone,Debug,Default,PartialEq,Eq)]
+pub struct SparseMeter{
+    pub changed_pixels:u64,pub reference_bytes:u64,pub touched_blocks:u64,
+    pub decoded_write_bytes:u64,pub charts:Meter,
+}
+/// Latest no-shift LitView delta -> block patch stream. Reference must be
+/// the exact previous *admitted* view on this trusted producer/consumer
+/// channel. No dense scan of the current view: untouched blocks remain in
+/// receiver storage. Shift uses the separate image-chart path for now.
+/// Packet framing and each touched block address are charged. If a full
+/// raw chart would be shorter, refuse and allow an explicit dense fallback.
+pub fn encode_sparse_view(view:&LitView,reference:Reference<'_>)->Result<(Vec<u8>,SparseMeter),&'static str>{
+    let d=view.last_delta().ok_or("no published view delta")?;
+    if d.shift.is_some(){return Err("shift requires image chart");}
+    if d.previous_revision!=reference.generation||d.revision<=d.previous_revision{return Err("wrong predecessor");}
+    if view.unknown_count()!=0{return Err("unresolved lit observer");}
+    let (width,height)=view.extent();let n=width*height*3;
+    if n>MAX_BYTES||reference.bytes.len()!=n{return Err("reference extent mismatch");}
+    let mut blocks=BTreeMap::<usize,Vec<u8>>::new();
+    let mut m=SparseMeter{changed_pixels:d.changed_pixels.len() as u64,..SparseMeter::default()};
+    m.charts.input_bytes=n as u64;
+    for &i in d.changed_pixels{
+        let LitSample::Known(rgb)=view.samples()[i]else{return Err("unresolved lit observer");};
+        for (c,value) in rgb.into_iter().enumerate(){
+            let pos=3*i+c;let bi=pos/BLOCK;let start=bi*BLOCK;
+            let block=blocks.entry(bi).or_insert_with(||{
+                let p=&reference.bytes[start..(start+BLOCK).min(n)];
+                m.reference_bytes+=p.len() as u64;p.to_vec()
+            });
+            block[pos-start]=value;
+        }
+    }
+    let mut out=b"DRS1".to_vec();out.extend_from_slice(&(n as u32).to_le_bytes());
+    out.extend_from_slice(&d.previous_revision.to_le_bytes());out.extend_from_slice(&d.revision.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    let mut count=0u32;
+    for (bi,block) in blocks{
+        let start=bi*BLOCK;let p=&reference.bytes[start..start+block.len()];
+        if p==block.as_slice(){continue;}
+        m.charts.reference_trials+=1;
+        let mut best=raw(&block);let mut best_counts=[0;6];
+        let s=sparse(&block,p,0);if s.len()<best.len(){best=s;}
+        let(t,counts)=ternary(&block,p,0,&mut m.charts);
+        if t.len()<best.len(){best=t;best_counts=counts;}
+        match best[0]{0=>m.charts.raw_blocks+=1,2=>m.charts.sparse_blocks+=1,
+            3=>{m.charts.ternary_blocks+=1;for k in 0..6{m.charts.active_trits[k]+=best_counts[k];}},_=>unreachable!()}
+        out.extend_from_slice(&(bi as u32).to_le_bytes());out.extend_from_slice(&best);
+        count+=1;m.decoded_write_bytes+=block.len() as u64;
+    }
+    out[24..28].copy_from_slice(&count.to_le_bytes());
+    if out.len()>17+n+n.div_ceil(BLOCK){return Err("sparse packet exceeds raw chart; full encode required");}
+    m.touched_blocks=count as u64;m.charts.packet_bytes=out.len() as u64;Ok((out,m))
+}
+/// Parse and validate all block patches before applying any of them.
+/// The caller retains the previously admitted bytes and revision; no
+/// full copy or dense decoder scan. Allocation panic recovery not promised.
+pub fn decode_sparse_in_place(packet:&[u8],generation:&mut u64,bytes:&mut[u8])->Result<u64,&'static str>{
+    let mut r=Reader{bytes:packet,pos:0};
+    if r.take(4)?!=b"DRS1"{return Err("invalid sparse chart magic");}
+    let n=u32::from_le_bytes(r.take(4)?.try_into().unwrap()) as usize;
+    let parent=r.u64()?;let next=r.u64()?;
+    if n>MAX_BYTES||n!=bytes.len()||parent!=*generation||next<=parent{return Err("wrong sparse predecessor or extent");}
+    let count=u32::from_le_bytes(r.take(4)?.try_into().unwrap()) as usize;
+    if count>n.div_ceil(BLOCK){return Err("invalid block count");}
+    let mut patches=Vec::new();let mut previous=None;
+    for _ in 0..count{
+        let bi=u32::from_le_bytes(r.take(4)?.try_into().unwrap()) as usize;
+        if bi>=n.div_ceil(BLOCK)||previous.is_some_and(|p|p>=bi){return Err("duplicate or unordered block");}
+        previous=Some(bi);let start=bi*BLOCK;let len=(n-start).min(BLOCK);let tag=r.byte()?;
+        let block=if tag==0{r.take(len)?.to_vec()}else{
+            if tag!=2&&tag!=3{return Err("invalid sparse block tag");}
+            if r.byte()?!=0{return Err("invalid sparse reference");}
+            read_residual(&mut r,tag,&bytes[start..start+len])?
+        };
+        patches.push((start,block));
+    }
+    if r.pos!=packet.len(){return Err("trailing sparse bytes");}
+    let mut written=0;
+    for (start,block) in patches{bytes[start..start+block.len()].copy_from_slice(&block);written+=block.len() as u64;}
+    *generation=next;Ok(written)
+}
+
 /// Image chart with optional causal integer translation predictor.
 /// The shift is a hypothesis supplied by primary geometry or the caller;
 /// exact residual replay remains authoritative even when it is wrong.
@@ -258,6 +348,28 @@ mod tests{
         for n in 0..packet.len(){assert!(decode(&packet[..n],&refs).is_err());}
         let (raw,_)=encode(&b,2,&[]).unwrap();assert!(packet.len()<raw.len());
         assert_eq!(decode(&raw,&refs).unwrap(),(2,b));
+    }
+    #[test]fn sparse_lit_updates_are_transactional_and_replay_without_dense_scan(){
+        use crate::{Camera,Frame,Primitive,Scene,Triangle};
+        use crate::transport::{Kernel,Site,LitView};
+        let c=Camera{origin:[0;3],focal:48,cx:32,cy:24,width:65,height:49};
+        let p=Primitive::Triangle(Triangle{id:1,vertices:[[-3,-3,60],[3,-3,60],[0,3,60]],rgb:[0;3]});
+        let(f,_)=Frame::new(c,Scene::mixed([p]).unwrap()).unwrap();
+        let(mut k,_)=Kernel::new(&f,vec![Site{id:1,point:[0,0,60],emission:[1000;3]}],&[],0).unwrap();
+        let mut v=LitView::checkpoint(&f,&k,[0;3]).unwrap();
+        let mut bytes=lit_bytes(v.samples()).unwrap();let mut generation=v.revision();
+        k.set_emissions(&[(1,[30000;3])]).unwrap();let w=v.apply(&f,&k).unwrap();
+        assert!(w.writes>0);assert!(w.inspected_pixels<(c.width*c.height) as u64);
+        let(packet,m)=encode_sparse_view(&v,Reference{generation,bytes:&bytes}).unwrap();
+        assert!(m.reference_bytes<bytes.len() as u64);assert!(packet.len()<bytes.len());
+        let old=bytes.clone();let old_generation=generation;
+        let mut bad=packet.clone();bad.push(0);
+        assert!(decode_sparse_in_place(&bad,&mut generation,&mut bytes).is_err());
+        assert_eq!(bytes,old);assert_eq!(generation,old_generation);
+        let written=decode_sparse_in_place(&packet,&mut generation,&mut bytes).unwrap();
+        assert_eq!(written,m.decoded_write_bytes);assert_eq!(generation,v.revision());
+        assert_eq!(bytes,lit_bytes(v.samples()).unwrap());
+        assert!(decode_sparse_in_place(&packet,&mut generation,&mut bytes).is_err());
     }
     #[test]fn causal_warp_pays_side_info_and_wrong_warp_is_harmless(){
         let shape=ImageShape{width:37,height:23};
