@@ -983,7 +983,7 @@ mod receiver_admission_tests{
         let nodes=[TextureNode::Uniform([0;3]),TextureNode::Uniform([255;3]),
             TextureNode::Branch([1,0,0,0,0,0,0,0,0])];
         let t=SourceTexture::new(1,1,&nodes,2).unwrap();
-        let(mut x,_)=JointResident::new(r,t,SCALE,90).unwrap();
+        let(mut x,_)=JointResident::new(r,t,SCALE/10,90).unwrap();
         let old=x.publish();assert!(!old.tolerance_met);
         assert!(old.patches.iter().any(|p|p.tolerance_met));
         let w=x.refine(120).unwrap();
