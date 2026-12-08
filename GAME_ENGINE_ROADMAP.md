@@ -92,3 +92,6 @@ SLR #89 now owns GoRaster in the original render_tiles.rs, independently replaye
 
 ## Go transactional receiver continuation
 SLR GoRaster now previews replay under exact receiver owner/predecessor/sequence, checks the complete signed cell inventory and radius-four heat support, applies sparse field transport and publishes only after validation. Stale/foreign proposal and wrong-delta tests are source-written. Original DGR2 ABI and Vulkan backend pin unchanged. Host ticket lifetime remains distinct from actual device fence completion; no GPU run or shader qualification. Actual in-process acknowledgement and physical allocation remain P0.
+
+## Go multi-region tactical source continuation
+SLR #89 now admits conservative pass-alive multi-region capture cuts, independently rechecked, and DGP1 tag 2 life-aware quotient (legacy tags unchanged). A renderer may display certified retained stones and vital regions, distinguishing original region support from remaining empty residual points; do not classify omitted chains as dead or infer territory/seki. DGR2 descriptor ABI/device path unchanged. Independent finite geometry control executed; actual shader/device and fence-ticket acceptance still open.
