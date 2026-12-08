@@ -1,4 +1,4 @@
-"""Explicit device acceptance of native SLR DGR1 raster fixtures.
+"""Explicit device acceptance of native SLR DGR1 / DGR2 raster fixtures.
 
 No rule, search, attack, or raster geometry in Python. This is transport
 glue for the original dashiCORE ResidentStream, pinned to the aligned-admission and queue/fence
@@ -18,7 +18,7 @@ PIXELS = 16384
 def read_exact(f, n):
     v = f.read(n)
     if len(v) != n:
-        raise ValueError("truncated DGR1 record")
+        raise ValueError("truncated game raster record")
     return v
 
 def main():
@@ -44,33 +44,54 @@ def main():
         shader_dir=shader_dir, queue_policy=a.queue_policy, queue_family_index=a.queue_family,
         fence_timeout_ns=a.fence_ms*1000000
     ) as s:
-        s.buffer("data", (WORDS,), np.uint32)
-        s.buffer("pixels", (PIXELS,), np.uint32)
-        full = s.record((Stage("game_tiles", (Port("data","r"),Port("pixels","w")), (256,1,1)),),
+        magic = f.read(4)
+        if magic not in (b"DGR1", b"DGR2"):
+            raise ValueError("invalid or empty game raster fixture")
+        go = magic == b"DGR2"
+        header = read_exact(f, 12 if go else 16)
+        if go:
+            seq, n = struct.unpack("<QI", header)
+            if not 2 <= n <= 19:
+                raise ValueError("invalid Go board size")
+            words, pixels, shader = 13+4*n*n, 256*n*n, "go_tiles"
+        else:
+            seq, _ = struct.unpack("<QQ", header)
+            n, words, pixels, shader = 8, WORDS, PIXELS, "game_tiles"
+        s.buffer("data", (words,), np.uint32)
+        s.buffer("pixels", (pixels,), np.uint32)
+        full = s.record((Stage(shader, (Port("data","r"),Port("pixels","w")), (pixels//64,1,1)),),
                         uploads=("data",),downloads=("pixels",))
-        partial = s.record((Stage("game_tiles", (Port("data","r"),Port("pixels","rw")), (256,1,1)),),
+        partial = s.record((Stage(shader, (Port("data","r"),Port("pixels","rw")), (pixels//64,1,1)),),
                            uploads=("data",),downloads=("pixels",))
         while True:
-            magic = f.read(4)
-            if not magic:
-                break
-            if magic != b"DGR1":
-                raise ValueError("invalid DGR1 magic")
-            seq, dirty = struct.unpack("<QQ", read_exact(f, 16))
-            if seq != count or (count == 0 and dirty != (1<<64)-1):
-                raise ValueError("missing checkpoint or sequence")
-            data = np.frombuffer(struct.pack("<Q", dirty)+read_exact(f, 1024), dtype="<u4").astype(np.uint32,copy=False)
-            want = np.frombuffer(read_exact(f, PIXELS*4), dtype="<u4")
+            if go:
+                seq, size = struct.unpack("<QI", header)
+                if size != n:
+                    raise ValueError("board size changed within fixture")
+                mask = read_exact(f, 48)
+                dirty = int.from_bytes(mask, "little")
+                payload = struct.pack("<I", n)+mask+read_exact(f,16*n*n)
+            else:
+                seq, dirty = struct.unpack("<QQ", header)
+                payload = struct.pack("<Q", dirty)+read_exact(f,1024)
+            if seq != count or dirty >> (n*n) or (count == 0 and dirty != (1<<(n*n))-1):
+                raise ValueError("missing checkpoint or sequence, invalid dirty support")
+            data = np.frombuffer(payload,dtype="<u4").astype(np.uint32,copy=False)
+            want = np.frombuffer(read_exact(f,pixels*4),dtype="<u4")
             out, receipt = (full if count == 0 else partial).run({"data":data})
             if s.submission_state != "retired" or receipt["fence_waits"] != 1:
                 raise RuntimeError("no actual matching fence retirement")
             np.testing.assert_array_equal(out["pixels"], want)
-            print(json.dumps({"seq":seq,"dirty_tiles":dirty.bit_count(),"exact_pixels":PIXELS,
+            print(json.dumps({"seq":seq,"dirty_tiles":dirty.bit_count(),"exact_pixels":pixels,
                               "core":CORE,"retirement":s.submission_state,"receipt":receipt}),flush=True)
             count += 1
-        if not count:
-            raise ValueError("empty DGR1")
-    print(json.dumps({"status":"PASS_DGR1_DEVICE_FIXTURE","frames":count}),flush=True)
+            nxt = f.read(4)
+            if not nxt:
+                break
+            if nxt != magic:
+                raise ValueError("mixed or invalid raster ABI")
+            header = read_exact(f,12 if go else 16)
+    print(json.dumps({"status":"PASS_"+magic.decode()+"_DEVICE_FIXTURE","frames":count}),flush=True)
 
 if __name__ == "__main__":
     main()
