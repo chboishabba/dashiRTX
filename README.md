@@ -59,4 +59,4 @@ Run:
 - `Branch · Engine Sound Simulation Methods.pdf`: additional domain notes (not currently wired to code).
 
 ## Notes
-Native game source is now owned here under `crates/sl-game-kernel` and `crates/sl-sudoku` (isolated Cargo manifests, historical package names retained). See [game P0 roadmap](GAME_ENGINE_ROADMAP.md). SLR is not a build dependency or a game development owner. Keep new scripts self‑contained, prefer deterministic outputs, and write new figures into `outputs_pda/` or with descriptive filenames in the root.
+Native game source is now owned here under `native/game` and `native/sudoku` (isolated Cargo manifests, packages dashi-game-kernel and dashi-sudoku). See [game P0 roadmap](GAME_ENGINE_ROADMAP.md). SLR is not a build dependency or a game development owner. Keep new scripts self‑contained, prefer deterministic outputs, and write new figures into `outputs_pda/` or with descriptive filenames in the root.
