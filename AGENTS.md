@@ -8,7 +8,7 @@
 If you add new code, prefer keeping core logic in a dedicated module file and keep demo scripts thin (imports + parameters + plotting).
 
 ## Build, Test, and Development Commands
-Root experiments remain script-first. The native game implementation now lives here: `crates/sl-game-kernel` (Go, Chess, shared DAG/resource/proof/runtime and native raster) and `crates/sl-sudoku` (certified Sudoku). Historical package names are retained for compatibility; no SLR dependency or development. Use isolated Cargo manifests; local offline host acceptance is `crates/sl-game-kernel/tests/check_game_host.py`. Do not start CI/GPU from the host gate. Formal proof owner remains dashi_agda; dashiCORE provides the existing device/compute backend.
+Root experiments remain script-first. The native game implementation now lives here: `native/game` (Go, Chess, shared DAG/resource/proof/runtime and native raster) and `native/sudoku` (certified Sudoku). The packages are named dashi-game-kernel and dashi-sudoku; no SLR dependency or development. Use isolated Cargo manifests; local offline host acceptance is `native/game/tests/check_game_host.py`. Do not start CI/GPU from the host gate. Formal proof owner remains dashi_agda; dashiCORE provides the existing device/compute backend.
 - `python metric_lyapunov_quadtree_demo.py` — runs the metric/lyapunov/quadtree demo and emits figures.
 - `python pda_mdl_light_transport_test.py` — runs the PDA/MDL light transport test pipeline.
 - `python pda_mdl_light_transport_test_fixed.py` — fixed variant of the above.
