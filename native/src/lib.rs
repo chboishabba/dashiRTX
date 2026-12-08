@@ -3,6 +3,7 @@
 //! camera rotation or physical GPU admission. Dense comparator is not runtime input.
 use std::collections::{BTreeMap,BTreeSet};
 pub mod virtual_geometry;
+pub mod transport;
 mod tile_index;
 
 const MAX: i64 = 1_000_000;
