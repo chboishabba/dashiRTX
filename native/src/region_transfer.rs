@@ -976,4 +976,24 @@ mod receiver_admission_tests{
         assert!(w.already_admitted);assert_eq!(w.new_pair_tests,0);
         assert_eq!(x.pair_count(),old);assert!(x.publish().tolerance_met);
     }
+
+    #[test]fn mixed_admission_defers_only_sufficient_receiver_regions(){
+        let p=Rect{lo:[0,0],hi:[15,0]};let s=Rect{lo:[-3,-3],hi:[0,0]};
+        let r=Region::new(p,s,10,vec![]).unwrap();
+        let nodes=[TextureNode::Uniform([0;3]),TextureNode::Uniform([255;3]),
+            TextureNode::Branch([1,0,0,0,0,0,0,0,0])];
+        let t=SourceTexture::new(1,1,&nodes,2).unwrap();
+        let(mut x,_)=JointResident::new(r,t,SCALE,90).unwrap();
+        let old=x.publish();assert!(!old.tolerance_met);
+        assert!(old.patches.iter().any(|p|p.tolerance_met));
+        let w=x.refine(120).unwrap();
+        assert!(w.admitted_candidates_skipped>0);assert!(w.new_pair_tests>0);
+        let new=x.publish();assert_eq!(new.work.envelope_conflicts,0);
+        for q in new.patches{
+            let a=old.patches.iter().find(|a|(0..2).all(|k|
+                a.receiver.lo[k]<=q.receiver.lo[k]&&q.receiver.hi[k]<=a.receiver.hi[k])).unwrap();
+            if a.tolerance_met{assert!(q.tolerance_met);}
+        }
+    }
+
 }
