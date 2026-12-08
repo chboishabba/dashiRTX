@@ -191,6 +191,9 @@ pub struct PassAlive {
     n:usize,color:Color,stones:Bits,regions:Vec<Bits>,
 }
 impl PassAlive {
+    pub fn geometry_witness(&self,s:&Go)->Option<crate::go_witness::LifeWitness>{
+        crate::go_witness::LifeWitness::build(s,self,self.color)
+    }
     pub fn stones(&self)->Vec<usize>{self.stones.points().collect()}
     pub fn regions(&self)->Vec<Vec<usize>>{self.regions.iter().map(|r|r.points().collect()).collect()}
     pub fn contains(&self,p:usize)->bool{p<self.n*self.n&&self.stones.has(p)}
@@ -571,6 +574,17 @@ impl Go {
             black:self.board.black.minus(self.board.black.minus(support)),
             white:self.board.white.minus(self.board.white.minus(support)),captured})
     }
+    /// Audit-only lowering of an actual admitted placement receipt.
+    /// Bind both predecessor and successor before constructing witnesses.
+    pub fn attack_witness(&self,after:&Go,r:&Receipt)->Option<crate::go_witness::AttackWitness>{
+        let Move::Place(p)=r.mv else{return None;};
+        if self.n!=r.n||self.komi2!=r.komi2||self.passes!=r.old_passes||
+            self.turn.other()!=r.after_turn||!Arc::ptr_eq(&self.history,&r.old_history)||
+            !Arc::ptr_eq(&self.groups,&r.old_groups)||after.n!=r.n||after.komi2!=r.komi2||
+            after.board!=r.after_board||after.turn!=r.after_turn||after.passes!=r.after_passes||
+            !Arc::ptr_eq(&after.history,&r.after_history){return None;}
+        crate::go_witness::AttackWitness::build(self,after,p,&r.changed_points())
+    }
     pub fn play(&mut self,m:Move)->Result<Receipt,Error>{
         let (b,captured)=self.candidate(m)?;
         Ok(self.commit(m,b,captured))
@@ -761,7 +775,7 @@ impl CaptureQuotient{
         }
         if self.multi_life&&Go::life_candidate(s.n,s.board,self.query.target,self.query.defender){
             let c=s.pass_alive(self.query.defender);
-            if c.contains(self.query.target)&&c.recheck(s){return Some(0);}
+            if c.contains(self.query.target)&&c.geometry_witness(s).is_some(){return Some(0);}
         }
         None
     }
