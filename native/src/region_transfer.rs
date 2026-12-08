@@ -591,3 +591,64 @@ mod joint_resident_tests{
         assert!(old[0].hi>0);
     }
 }
+
+
+#[cfg(test)]
+mod joint_resident_replay_tests{
+    use super::*;
+    use crate::optical_chart::TextureNode;
+    fn replay(x:&JointResident){
+        let mut totals=vec![zero_rgb();x.cut.nodes.len()];
+        for p in &x.cut.pairs{
+            let mut tests=0;
+            let k=x.region.cell_at(x.cut.nodes[p.receiver].rect,p.source,&mut tests);
+            assert_eq!(k,p.kernel);
+            let (mass,_)=x.texture.sum(p.cell).unwrap();
+            let rgb=weighted_rgb(k,mass,p.cell);
+            assert_eq!(rgb,p.rgb);
+            totals[p.receiver]=add_rgb(totals[p.receiver],rgb);
+        }
+        for (i,n) in x.cut.nodes.iter().enumerate(){assert_eq!(n.local,totals[i]);}
+        for (cell,mass) in &x.cut.cache{assert_eq!(*mass,x.texture.sum(*cell).unwrap().0);}
+    }
+    #[test]fn multi_pair_source_and_blocker_replay(){
+        let p=Rect{lo:[-3,-3],hi:[3,3]};let s=Rect{lo:[-3,-3],hi:[6,6]};
+        let t=SourceTexture::new(1,2,&[TextureNode::Uniform([10,20,30])],0).unwrap();
+        let r=Region::new(p,s,20,vec![]).unwrap();
+        let(mut x,_)=JointResident::new(r,t,0,400).unwrap();
+        assert!(x.pair_count()>1);replay(&x);
+        for i in 0..18u32{
+            let e=x.edit_texel(i%9,i/2,[i as u8,255,0]).unwrap();
+            assert_eq!(e.blocker_tests,0);replay(&x);
+            let a=i as i64-8;
+            let b=Blocker{z:10,rect:Rect{lo:[a,-1],hi:[a+2,1]}};
+            let old=x.region.blockers.first().copied();
+            let expected=x.cut.pairs.iter().filter(|q|{
+                let p=x.cut.nodes[q.receiver].rect;
+                [old,Some(b)].into_iter().flatten().any(|b|intersects_footprint(p,q.source,20,b))
+            }).count();
+            let w=x.edit_blocker(0,Some(b)).unwrap();
+            assert_eq!(w.affected_pairs,expected);assert!(w.support_nodes<=x.cut.support.len());
+            replay(&x);
+        }
+        x.edit_blocker(0,None).unwrap();replay(&x);
+        let receipt=x.publish();
+        assert_eq!(receipt.geometry_generation,x.geometry_generation());
+        assert_eq!(receipt.source_generation,x.source_generation());
+    }
+    #[test]fn fixed_physical_scene_root_bound_independent_of_sample_density(){
+        let mut baseline=None;
+        for n in [16i64,64,256,1024,4096]{
+            let u=n-1;
+            let p=Rect{lo:[0,0],hi:[u,u]};let s=Rect{lo:[0,0],hi:[9*u,9*u]};
+            let r=Region::new(p,s,100*u,vec![]).unwrap();
+            let t=SourceTexture::new(1,2,&[TextureNode::Uniform([100;3])],0).unwrap();
+            let v=r.acquire_joint(&t,SCALE/20,1).unwrap();
+            assert_eq!(v.work.pair_tests,1);assert_eq!(v.work.source_reads,1);
+            assert_eq!(v.patches.len(),1);assert!(v.tolerance_met);
+            let rgb=v.patches[0].rgb;
+            assert!(rgb[0].width()<=rgb[0].lo/20);
+            if let Some(b)=baseline{assert_eq!(rgb,b);}else{baseline=Some(rgb);}
+        }
+    }
+}
