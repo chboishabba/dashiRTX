@@ -534,6 +534,7 @@ pub struct SurfaceSectionWork{
     pub blocker_tests:usize,pub block_products:usize,pub inherited_bounds:usize,
     pub cold_factors:usize,pub bordered_factors:usize,pub retained_coefficients:usize,
     pub border_refusals:usize,pub local_splits:usize,pub local_terms:usize,
+    pub majorant_fallbacks:usize,pub residual_rows:usize,pub residual_radius:i128,
 }
 type SectionPair=(usize,Rect,Rect);
 /// Two facing planar diffuse surfaces, no same-plane transfer. Geometry
@@ -551,6 +552,49 @@ fn meet_density(a:I,b:I)->R<I>{
     let [l,h]=a.endpoints();let [m,n]=b.endpoints();
     I::new(l.max(m),h.min(n))
 }
+// The two-plane diffuse kernel integrates to one over the whole
+// opposite plane: integral_0^infinity 2*z^2*r/(z^2+r^2)^2 dr=1.
+// Finite source support and visibility only decrease this mass.
+// Consequently ||T||_infty <= max reflectance, independent of cut.
+// This analytic model bound is not a kernel-checked continuum theorem.
+fn surface_majorant(sections:&[SurfaceSection])->R<(I,Vec<I>)>{
+    let mut q=0;let mut e=0;
+    for s in sections{
+        q=q.max(passive_bound(s.reflectance)?);
+        if s.emission.endpoints()[0]<0{return Err("surface majorant emission")}
+        e=e.max(s.emission.endpoints()[1]);
+    }
+    if q>=SCALE{return Err("surface majorant contraction")}
+    let mass=I::exact(I::exact(e).quotient(one().sub(I::exact(q))?)?.endpoints()[1]);
+    let field=sections.iter().map(|s|{
+        let upper=s.emission.add(s.reflectance.mul(mass)?)?.endpoints()[1].min(mass.endpoints()[1]);
+        I::new(s.emission.endpoints()[0],upper)
+    }).collect::<R<Vec<_>>>()?;
+    Ok((I::exact(q),field))
+}
+/// Bound the new physical field from the old one and a vector of
+/// sup-norm bounds on the actual signed edit defect. The old fields
+/// enclose the OLD exact solution; no midpoint or zero old residual
+/// is assumed. The global resolvent bound is refined once per row.
+fn surface_residual_edit(sections:&[SurfaceSection],old:&[I],defect:&[I])
+    ->R<(Vec<I>,SurfaceSectionWork)>{
+    if old.len()!=sections.len()||defect.len()!=sections.len(){return Err("surface residual extent")}
+    let (q,prior)=surface_majorant(sections)?;
+    let mut max_defect=0;
+    for &v in defect{
+        if v.endpoints()[0]<0{return Err("negative surface defect bound")}
+        max_defect=max_defect.max(v.endpoints()[1]);
+    }
+    let radius=I::exact(I::exact(max_defect).quotient(one().sub(q)?)?.endpoints()[1]);
+    let mut result=Vec::with_capacity(old.len());
+    for i in 0..old.len(){
+        let local=defect[i].add(sections[i].reflectance.mul(radius)?)?.endpoints()[1]
+            .min(radius.endpoints()[1]);
+        result.push(meet_density(old[i].widen(local)?,prior[i])?);
+    }
+    Ok((result,SurfaceSectionWork{residual_rows:old.len(),
+        residual_radius:radius.endpoints()[1],..Default::default()}))
+}
 impl SurfaceSectionResident{
     pub fn new(a:SurfaceSection,b:SurfaceSection,gap:i64,blockers:Vec<Blocker>,
         tolerance:i128,max_cells:usize,cache_limit:usize)->R<(Self,SurfaceSectionWork)>{
@@ -560,7 +604,16 @@ impl SurfaceSectionResident{
         Region::new(b.rect,a.rect,gap,vec![])?;
         let mut s=Self{sections:vec![a,b],field:vec![],gap,blockers,
             geometry:BTreeMap::new(),generation:0,cache_limit,tolerance,max_cells,factor:None};
-        let (field,w,factor)=s.solve_cut(&s.sections.clone(),None)?;s.field=field;s.factor=Some(factor);Ok((s,w))
+        match s.solve_cut(&s.sections.clone(),None){
+            Ok((field,w,factor))=>{s.field=field;s.factor=Some(factor);Ok((s,w))},
+            Err(_)=>{
+                let (_,field)=surface_majorant(&s.sections)?;
+                s.field=field;
+                // Count the failed attempt explicitly; its detailed
+                // geometry work is not available from the old error API.
+                Ok((s,SurfaceSectionWork{majorant_fallbacks:1,..Default::default()}))
+            }
+        }
     }
     pub fn sections(&self)->&[SurfaceSection]{&self.sections}
     pub fn fields(&self)->&[I]{&self.field}
@@ -689,9 +742,32 @@ impl SurfaceSectionResident{
         }
         self.sections=sections;self.field=field;self.factor=Some(factor);Ok(w)
     }
+    /// Local change of emission/reflectance with a signed physical
+    /// defect certificate, retaining the old field as a prior rather
+    /// than constructing a new dense inverse. Other physical parameters
+    /// retain their identities. Strict analytic reflectance contraction
+    /// is required. A previous factor belongs to the old revision.
+    pub fn edit_section_residual(&mut self,index:usize,emission:I,reflectance:I)->R<SurfaceSectionWork>{
+        let mut sections=self.sections.clone();
+        let old=*sections.get(index).ok_or("surface section index")?;
+        if old.emission==emission&&old.reflectance==reflectance{return Ok(SurfaceSectionWork::default())}
+        sections[index].emission=emission;sections[index].reflectance=reflectance;
+        let generation=self.generation.checked_add(1).ok_or("surface generation")?;
+        let mass=I::exact(self.field.iter().map(|v|v.endpoints()[1]).max().unwrap_or(0));
+        let de=if emission==old.emission{0}else{emission.sub(old.emission)?.abs_upper()?};
+        let dr=if reflectance==old.reflectance{0}else{reflectance.sub(old.reflectance)?.abs_upper()?};
+        let mut defect=vec![zero();sections.len()];
+        defect[index]=I::exact(de).add(I::exact(dr).mul(mass)?)?;
+        let (field,w)=surface_residual_edit(&sections,&self.field,&defect)?;
+        self.sections=sections;self.field=field;self.generation=generation;self.factor=None;
+        Ok(w)
+    }
     /// A material or emission edit changes the physical problem;
     /// old field envelopes are NOT intersected. Geometry is reusable.
     pub fn edit_section(&mut self,index:usize,emission:I,reflectance:I)->R<SurfaceSectionWork>{
+        if !self.factor.as_ref().is_some_and(|f|f.t.len()==self.sections.len()){
+            return self.edit_section_residual(index,emission,reflectance)
+        }
         let mut sections=self.sections.clone();
         let s=sections.get_mut(index).ok_or("surface section index")?;
         if s.emission==emission&&s.reflectance==reflectance{return Ok(SurfaceSectionWork::default())}
@@ -732,6 +808,32 @@ impl SurfaceSectionResident{
         geometry.retain(|&(p,r,s),_|![old,new].into_iter().flatten().any(|mut b|{
             if p==1{b.z=self.gap-b.z;}intersects_footprint(r,s,self.gap,b)
         }));
+        if !self.factor.as_ref().is_some_and(|f|f.t.len()==self.sections.len()){
+            // Complete opposite-plane root hull, so no quadratic scan
+            // of source leaves is needed to bound affected receiver rows.
+            let mut roots=[None::<Rect>;2];
+            for s in &self.sections{
+                roots[s.plane]=Some(match roots[s.plane]{
+                    None=>s.rect,
+                    Some(r)=>Rect{lo:std::array::from_fn(|i|r.lo[i].min(s.rect.lo[i])),
+                        hi:std::array::from_fn(|i|r.hi[i].max(s.rect.hi[i]))}
+                });
+            }
+            let mass=I::exact(self.field.iter().map(|v|v.endpoints()[1]).max().unwrap_or(0));
+            let mut defect=Vec::with_capacity(self.sections.len());
+            for s in &self.sections{
+                let opposite=roots[1-s.plane].ok_or("surface opposite root")?;
+                let hit=[old,new].into_iter().flatten().any(|mut b|{
+                    if s.plane==1{b.z=self.gap-b.z;}
+                    intersects_footprint(s.rect,opposite,self.gap,b)
+                });
+                // |V'-V|<=1. Affected row kernel mass is <=1.
+                defect.push(if hit{s.reflectance.mul(mass)?}else{zero()});
+            }
+            let (field,w)=surface_residual_edit(&self.sections,&self.field,&defect)?;
+            self.field=field;self.blockers=blockers;self.geometry=geometry;
+            self.generation=generation;self.factor=None;return Ok(w)
+        }
         let mut trial=Self{sections:self.sections.clone(),field:vec![],gap:self.gap,blockers,
             geometry,generation,cache_limit:self.cache_limit,tolerance:self.tolerance,max_cells:self.max_cells,factor:None};
         let (field,w,factor)=trial.solve_cut(&trial.sections.clone(),None)?;trial.field=field;trial.factor=Some(factor);
@@ -1063,6 +1165,18 @@ mod tests{
         let (code,w)=acquire_surface_colour(&mut bands,&observer,1,[2,2],0,0).unwrap();
         assert_eq!(code,Some([0;3]));assert_eq!(w.probes,0);assert_eq!(w.splits,0);
     }
+    #[test]fn analytic_plane_prior_survives_close_surface_and_refinement(){
+        let p=Rect{lo:[0,0],hi:[64,64]};let half=I::ratio(1,2).unwrap();
+        let a=SurfaceSection{plane:0,rect:p,emission:one(),reflectance:half};
+        let b=SurfaceSection{plane:1,rect:p,emission:zero(),reflectance:half};
+        let (mut s,w)=SurfaceSectionResident::new(a,b,1,vec![],0,1,100).unwrap();
+        assert_eq!(w.majorant_fallbacks,1);assert!(s.factor.is_none());
+        assert_eq!(s.fields()[0],I::new(SCALE,2*SCALE).unwrap());
+        assert_eq!(s.fields()[1],I::new(0,SCALE).unwrap());
+        s.refine_local(0).unwrap();assert_eq!(s.sections().len(),3);
+        let w=s.edit_section(0,zero(),half).unwrap();assert_eq!(w.residual_rows,3);
+        assert!(s.factor.is_none());
+    }
     #[test]fn local_surface_split_retains_coarse_factor_and_sound_fields(){
         let p=Rect{lo:[0,0],hi:[16,16]};let half=I::ratio(1,2).unwrap();
         let a=SurfaceSection{plane:0,rect:p,emission:one(),reflectance:half};
@@ -1081,7 +1195,13 @@ mod tests{
         }
         s.refine_local(0).unwrap();
         let w=s.edit_section(0,zero(),half).unwrap();
-        assert_eq!(w.cold_factors,1);assert_eq!(s.factor.as_ref().unwrap().t.len(),4);
+        assert_eq!(w.cold_factors,0);assert_eq!(w.residual_rows,4);
+        assert!(s.factor.is_none());assert_eq!(s.generation(),1);
+        let w=s.edit_blocker(0,Some(Blocker{z:16,rect:p})).unwrap();
+        assert_eq!(w.residual_rows,4);assert!(s.factor.is_none());
+        // A subsequent same-scene local equation probe recovers exact
+        // zero on the fully blocked nonemitting plane.
+        let (v,_,_)=s.probe(1,[2,2]).unwrap();assert_eq!(v,zero());
     }
     #[test]fn retained_positive_factor_principal_and_border(){
         let q=I::ratio(1,8).unwrap();

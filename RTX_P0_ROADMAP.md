@@ -1351,3 +1351,33 @@ is absent; above 64 they refuse, not silently reuse stale bounds.
 Observation loop uses actual CIE admission and local refinements.
 Native regression source checks no block products, unchanged sibling,
 local propagation, explicit rebase, and stale-factor refusal/rebuild.
+
+
+### Analytic plane contraction and signed revision transport on deferred cuts
+
+For two facing diffuse planes, the full-plane nonnegative kernel has
+unit mass: integral_0^infty 2*z^2*r/(z^2+r^2)^2 dr=1. Finite support
+and blockers only reduce it. Thus the physical operator has sup norm
+at most max reflectance, independent of interval row overestimation.
+Strict reflectance <1 enables a safe coarse field prior even if the
+two-state comparison inverse refuses (e.g. near touching surfaces).
+The failed cold attempt is counted, but its detailed geometry work
+is not exposed by the previous error API. Local probes/splits tighten
+the prior without a dense inverse.
+
+For an emission/material edit, bound the signed defect on the old
+physical solution by |delta E|+|delta rho|*old global field upper.
+For a blocker edit, use the union of old/new footprints against the
+opposite-plane root hull; affected rows have defect <=rho*old upper
+since |V'-V|<=1 and full-plane mass <=1. Unaffected rows have zero
+direct defect, not zero indirect change. The new global difference
+radius is max defect/(1-q_new), improved per row by defect_i+rho_i
+times that radius. Widen old enclosures and intersect the new analytic
+prior; clear stale factor. The deferred-cut edit path can therefore
+operate beyond the <=64 dense factor cap, up to local section cap,
+when strict analytic contraction holds. Cache invalidation still
+scans retained pairs; no general sublinear geometry revision claim.
+Explicit residual edit also available on a current factor. Existing
+current-factor edit route retained. Physical parameter identities on
+unchanged sections are required. Full-plane analytic proof and
+machine/continuum correspondence still not kernel accepted.
