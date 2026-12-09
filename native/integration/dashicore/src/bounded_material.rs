@@ -394,6 +394,132 @@ pub fn positive_block_solve(mut t:Vec<Vec<I>>,mut b:Vec<I>)->R<(Vec<I>,usize)>{
     }
     Ok((b,work))
 }
+/// Retained interval inverse of a strictly contractive nonnegative
+/// comparison matrix. Every entry encloses the corresponding inverse
+/// entry for EVERY coefficient selection in the original box.
+/// This is an inverse enclosure, not an exact rounded LU factor.
+#[derive(Clone,Debug)]
+pub struct PositiveFactor{t:Vec<Vec<I>>,inverse:Vec<Vec<I>>}
+#[derive(Default,Debug)]
+pub struct FactorWork{
+    pub products:usize,pub cold_factors:usize,pub bordered_factors:usize,
+    pub principal_entries:usize,pub retained_coefficients:usize,
+}
+fn contraction(t:&[Vec<I>])->R<()>{
+    let n=t.len();
+    if n==0||n>64||t.iter().any(|r|r.len()!=n){return Err("positive factor domain")}
+    for row in t{
+        let mut q=0;
+        for &v in row{q=checked_sum(q,passive_bound(v)?)?;}
+        if q>=SCALE{return Err("positive factor contraction")}
+    }
+    Ok(())
+}
+fn inverse_entry(x:I,diagonal:bool)->R<I>{
+    let [l,h]=x.endpoints();
+    // Neumann positivity and the identity term hold for the actual
+    // inverse, including the unchanged principal submatrix.
+    I::new(l.max(if diagonal{SCALE}else{0}),h)
+}
+fn accumulate(sum:I,a:I,b:I,w:&mut FactorWork)->R<I>{
+    w.products+=1;sum.add(a.mul(b)?)
+}
+fn dot_factor(a:&[I],b:impl Iterator<Item=I>,w:&mut FactorWork)->R<I>{
+    a.iter().copied().zip(b).try_fold(zero(),|s,(x,y)|accumulate(s,x,y,w))
+}
+impl PositiveFactor{
+    /// Positive elimination with all identity columns as right-hand
+    /// sides. Cold construction only; subsequent RHS solves are quadratic.
+    pub fn new(t:Vec<Vec<I>>)->R<(Self,FactorWork)>{
+        contraction(&t)?;
+        let n=t.len();let mut a=t.clone();
+        let mut inv=vec![vec![zero();n];n];
+        for i in 0..n{inv[i][i]=one();}
+        let mut w=FactorWork{cold_factors:1,..Default::default()};
+        for k in 0..n{
+            let p=one().sub(a[k][k])?;
+            if p.endpoints()[0]<=0{return Err("positive factor pivot")}
+            for j in k+1..n{a[k][j]=a[k][j].quotient(p)?;}
+            for j in 0..n{inv[k][j]=inv[k][j].quotient(p)?;}
+            for i in k+1..n{
+                let v=a[i][k];if v.endpoints()[1]==0{continue}
+                for j in k+1..n{a[i][j]=accumulate(a[i][j],v,a[k][j],&mut w)?;}
+                for j in 0..n{inv[i][j]=accumulate(inv[i][j],v,inv[k][j],&mut w)?;}
+            }
+        }
+        for i in (0..n).rev(){for k in i+1..n{
+            for j in 0..n{inv[i][j]=accumulate(inv[i][j],a[i][k],inv[k][j],&mut w)?;}
+        }}
+        for i in 0..n{for j in 0..n{inv[i][j]=inverse_entry(inv[i][j],i==j)?;}}
+        Ok((Self{t,inverse:inv},w))
+    }
+    pub fn solve(&self,b:&[I])->R<(Vec<I>,usize)>{
+        if b.len()!=self.t.len()||b.iter().any(|v|v.endpoints()[0]<0){
+            return Err("positive factor rhs")
+        }
+        let mut w=FactorWork::default();
+        let field=self.inverse.iter().map(|row|dot_factor(row,b.iter().copied(),&mut w))
+            .collect::<R<Vec<_>>>()?;
+        Ok((field,w.products))
+    }
+    /// Replace old coordinate p by two adjacent children p,p+1.
+    /// The unchanged coefficient block must match byte-for-byte.
+    /// Principal deletion and two-column bordering are O(n^2).
+    /// Interval dependency can widen the inverse or obscure a pivot;
+    /// in that case refuse, never promote a midpoint to a certificate.
+    pub fn split(&self,p:usize,t:Vec<Vec<I>>)->R<(Self,FactorWork)>{
+        contraction(&t)?;
+        let n=self.t.len();
+        if p>=n||t.len()!=n+1{return Err("positive factor split domain")}
+        let old:Vec<_>=(0..n).filter(|&i|i!=p).collect();
+        let new:Vec<_>=old.iter().map(|&i|if i<p{i}else{i+1}).collect();
+        let f=[p,p+1];let m=old.len();
+        let mut w=FactorWork{bordered_factors:1,..Default::default()};
+        let mut c=vec![vec![zero();m];m];
+        // If R=(I-T_old)^-1, the inverse of its unchanged principal
+        // operator is C=R_uu-R_up R_pu/R_pp.
+        let pivot=self.inverse[p][p];
+        for i in 0..m{for j in 0..m{
+            if self.t[old[i]][old[j]]!=t[new[i]][new[j]]{
+                return Err("positive factor changed principal")
+            }
+            w.retained_coefficients+=1;w.principal_entries+=1;w.products+=1;
+            let correction=self.inverse[old[i]][p].mul(self.inverse[p][old[j]])?.quotient(pivot)?;
+            c[i][j]=inverse_entry(self.inverse[old[i]][old[j]].sub(correction)?,i==j)?;
+        }}
+        // U=C*T_uf; V=T_fu*C; S=I-T_ff-T_fu*U.
+        let mut u=vec![[zero();2];m];let mut v=[vec![zero();m],vec![zero();m]];
+        for i in 0..m{for a in 0..2{
+            u[i][a]=dot_factor(&c[i],new.iter().map(|&j|t[j][f[a]]),&mut w)?;
+            for k in 0..m{v[a][i]=accumulate(v[a][i],t[f[a]][new[k]],c[k][i],&mut w)?;}
+        }}
+        let mut e=[[zero();2];2];
+        for a in 0..2{for b in 0..2{
+            e[a][b]=t[f[a]][f[b]];
+            for k in 0..m{e[a][b]=accumulate(e[a][b],t[f[a]][new[k]],u[k][b],&mut w)?;}
+        }}
+        let a=one().sub(e[0][0])?;let d=one().sub(e[1][1])?;
+        if a.endpoints()[0]<=0||d.endpoints()[0]<=0{return Err("positive border pivot")}
+        let det=a.mul(d)?.sub(e[0][1].mul(e[1][0])?)?;w.products+=2;
+        if det.endpoints()[0]<=0{return Err("positive border determinant")}
+        let z=[[inverse_entry(d.quotient(det)?,true)?,e[0][1].quotient(det)?],
+            [e[1][0].quotient(det)?,inverse_entry(a.quotient(det)?,true)?]];
+        let mut uz=vec![[zero();2];m];let mut zv=[vec![zero();m],vec![zero();m]];
+        for i in 0..m{for a in 0..2{for b in 0..2{
+            uz[i][a]=accumulate(uz[i][a],u[i][b],z[b][a],&mut w)?;
+            zv[a][i]=accumulate(zv[a][i],z[a][b],v[b][i],&mut w)?;
+        }}}
+        let mut inverse=vec![vec![zero();n+1];n+1];
+        for i in 0..m{for j in 0..m{
+            inverse[new[i]][new[j]]=inverse_entry(dot_factor(&uz[i],(0..2).map(|a|v[a][j]),&mut w)?.add(c[i][j])?,i==j)?;
+        }}
+        for i in 0..m{for a in 0..2{
+            inverse[new[i]][f[a]]=uz[i][a];inverse[f[a]][new[i]]=zv[a][i];
+        }}
+        for a in 0..2{for b in 0..2{inverse[f[a]][f[b]]=z[a][b];}}
+        Ok((Self{t,inverse},w))
+    }
+}
 use dashi_rtx::region_transfer::{Rect,Blocker,Region,intersects_footprint};
 /// A surface section stores outgoing radiosity density, not total power.
 /// Constant emission and diffuse reflectance on each current section;
@@ -406,6 +532,8 @@ pub struct SurfaceSection{
 pub struct SurfaceSectionWork{
     pub acquired_pairs:usize,pub reused_pairs:usize,pub kernel_cells:usize,
     pub blocker_tests:usize,pub block_products:usize,pub inherited_bounds:usize,
+    pub cold_factors:usize,pub bordered_factors:usize,pub retained_coefficients:usize,
+    pub border_refusals:usize,
 }
 type SectionPair=(usize,Rect,Rect);
 /// Two facing planar diffuse surfaces, no same-plane transfer. Geometry
@@ -417,7 +545,7 @@ type SectionPair=(usize,Rect,Rect);
 pub struct SurfaceSectionResident{
     sections:Vec<SurfaceSection>,field:Vec<I>,gap:i64,blockers:Vec<Blocker>,
     geometry:BTreeMap<SectionPair,I>,generation:u64,cache_limit:usize,
-    tolerance:i128,max_cells:usize,
+    tolerance:i128,max_cells:usize,factor:Option<PositiveFactor>,
 }
 fn meet_density(a:I,b:I)->R<I>{
     let [l,h]=a.endpoints();let [m,n]=b.endpoints();
@@ -431,8 +559,8 @@ impl SurfaceSectionResident{
         Region::new(a.rect,b.rect,gap,blockers.clone())?;
         Region::new(b.rect,a.rect,gap,vec![])?;
         let mut s=Self{sections:vec![a,b],field:vec![],gap,blockers,
-            geometry:BTreeMap::new(),generation:0,cache_limit,tolerance,max_cells};
-        let (field,w)=s.solve_cut(&s.sections.clone())?;s.field=field;Ok((s,w))
+            geometry:BTreeMap::new(),generation:0,cache_limit,tolerance,max_cells,factor:None};
+        let (field,w,factor)=s.solve_cut(&s.sections.clone(),None)?;s.field=field;s.factor=Some(factor);Ok((s,w))
     }
     pub fn sections(&self)->&[SurfaceSection]{&self.sections}
     pub fn fields(&self)->&[I]{&self.field}
@@ -451,7 +579,7 @@ impl SurfaceSectionResident{
         if self.geometry.len()<self.cache_limit{self.geometry.insert(key,k);}
         Ok(k)
     }
-    fn solve_cut(&mut self,sections:&[SurfaceSection])->R<(Vec<I>,SurfaceSectionWork)>{
+    fn solve_cut(&mut self,sections:&[SurfaceSection],split:Option<usize>)->R<(Vec<I>,SurfaceSectionWork,PositiveFactor)>{
         let n=sections.len();
         if n>64||sections.iter().any(|s|s.emission.endpoints()[0]<0){
             return Err("surface section capacity or emission")
@@ -460,6 +588,12 @@ impl SurfaceSectionResident{
         for (i,r) in sections.iter().enumerate(){
             passive_bound(r.reflectance)?;
             for (j,s) in sections.iter().enumerate(){
+                if let (Some(p),Some(factor))=(split,&self.factor){
+                    let old=|k:usize|if k<p{Some(k)}else if k>p+1{Some(k-1)}else{None};
+                    if let (Some(a),Some(b))=(old(i),old(j)){
+                        t[i][j]=factor.t[a][b];w.retained_coefficients+=1;continue
+                    }
+                }
                 if r.plane==s.plane{continue}
                 let kernel=self.kernel(r.plane,r.rect,s.rect,&mut w)?;
                 // Pointwise density transport: NO receiver/source area
@@ -472,8 +606,17 @@ impl SurfaceSectionResident{
         // The interval solve encloses both endpoint systems. Nonnegative
         // kernel and complete partition are essential. Strict upper row
         // contraction also bounds the physical integral operator.
-        let (field,products)=positive_block_solve(t,sections.iter().map(|s|s.emission).collect())?;
-        w.block_products=products;Ok((field,w))
+        let (factor,fw)=match (split,&self.factor){
+            (Some(p),Some(old))=>match old.split(p,t.clone()){
+                Ok(v)=>v,
+                Err(_)=>{w.border_refusals+=1;PositiveFactor::new(t)?}
+            },
+            _=>PositiveFactor::new(t)?,
+        };
+        let emission:Vec<_>=sections.iter().map(|s|s.emission).collect();
+        let (field,products)=factor.solve(&emission)?;
+        w.block_products=products+fw.products;w.cold_factors=fw.cold_factors;
+        w.bordered_factors=fw.bordered_factors;Ok((field,w,factor))
     }
     /// Same physical scene, finer representation. Intersect every
     /// resulting enclosure with its old parent (including unchanged
@@ -483,12 +626,12 @@ impl SurfaceSectionResident{
         let (a,b)=parent.rect.split().ok_or("surface section terminal")?;
         let mut sections=self.sections.clone();
         sections[index].rect=a;sections.insert(index+1,SurfaceSection{rect:b,..parent});
-        let (mut field,mut w)=self.solve_cut(&sections)?;
+        let (mut field,mut w,factor)=self.solve_cut(&sections,Some(index))?;
         for (i,v) in field.iter_mut().enumerate(){
             let old=if i<=index{i}else{i-1};
             *v=meet_density(*v,self.field[old])?;w.inherited_bounds+=1;
         }
-        self.sections=sections;self.field=field;Ok(w)
+        self.sections=sections;self.field=field;self.factor=Some(factor);Ok(w)
     }
     /// A material or emission edit changes the physical problem;
     /// old field envelopes are NOT intersected. Geometry is reusable.
@@ -496,10 +639,18 @@ impl SurfaceSectionResident{
         let mut sections=self.sections.clone();
         let s=sections.get_mut(index).ok_or("surface section index")?;
         if s.emission==emission&&s.reflectance==reflectance{return Ok(SurfaceSectionWork::default())}
+        let same_operator=s.reflectance==reflectance;
         s.emission=emission;s.reflectance=reflectance;
         let generation=self.generation.checked_add(1).ok_or("surface generation")?;
-        let (field,w)=self.solve_cut(&sections)?;
-        self.sections=sections;self.field=field;self.generation=generation;Ok(w)
+        if same_operator{
+            if let Some(factor)=&self.factor{
+                let (field,products)=factor.solve(&sections.iter().map(|s|s.emission).collect::<Vec<_>>())?;
+                self.sections=sections;self.field=field;self.generation=generation;
+                return Ok(SurfaceSectionWork{block_products:products,..Default::default()})
+            }
+        }
+        let (field,w,factor)=self.solve_cut(&sections,None)?;
+        self.sections=sections;self.field=field;self.factor=Some(factor);self.generation=generation;Ok(w)
     }
     /// A blocker change invalidates geometry pairs only where old OR
     /// new projected footprints intersect. Includes zero coefficients.
@@ -526,8 +677,8 @@ impl SurfaceSectionResident{
             if p==1{b.z=self.gap-b.z;}intersects_footprint(r,s,self.gap,b)
         }));
         let mut trial=Self{sections:self.sections.clone(),field:vec![],gap:self.gap,blockers,
-            geometry,generation,cache_limit:self.cache_limit,tolerance:self.tolerance,max_cells:self.max_cells};
-        let (field,w)=trial.solve_cut(&trial.sections.clone())?;trial.field=field;
+            geometry,generation,cache_limit:self.cache_limit,tolerance:self.tolerance,max_cells:self.max_cells,factor:None};
+        let (field,w,factor)=trial.solve_cut(&trial.sections.clone(),None)?;trial.field=field;trial.factor=Some(factor);
         *self=trial;Ok(w)
     }
     /// Evaluate the fixed-point equation at one hitscan point using
@@ -854,6 +1005,19 @@ mod tests{
         let (code,w)=acquire_surface_colour(&mut bands,&observer,1,[2,2],0,0).unwrap();
         assert_eq!(code,Some([0;3]));assert_eq!(w.probes,0);assert_eq!(w.splits,0);
     }
+    #[test]fn retained_positive_factor_principal_and_border(){
+        let q=I::ratio(1,8).unwrap();
+        let old=vec![vec![zero(),q],vec![q,zero()]];
+        let (factor,w)=PositiveFactor::new(old).unwrap();assert_eq!(w.cold_factors,1);
+        let t=vec![vec![zero(),zero(),q],vec![zero(),zero(),q],
+            vec![I::ratio(1,16).unwrap(),I::ratio(1,16).unwrap(),zero()]];
+        let (f,w)=factor.split(0,t.clone()).unwrap();
+        assert_eq!(w.bordered_factors,1);assert_eq!(w.cold_factors,0);
+        assert_eq!(w.retained_coefficients,1);
+        let (v,_)=f.solve(&[one(),one(),zero()]).unwrap();
+        contains(v[0],64./63.);contains(v[1],64./63.);contains(v[2],8./63.);
+        let mut changed=t;changed[2][2]=q;assert!(factor.split(0,changed).is_err());
+    }
     #[test]fn virtualized_surface_refines_same_physical_field(){
         let p=Rect{lo:[0,0],hi:[8,8]};let half=I::ratio(1,2).unwrap();
         let a=SurfaceSection{plane:0,rect:p,emission:one(),reflectance:half};
@@ -872,7 +1036,7 @@ mod tests{
             assert!(m<=l&&h<=n);
         }
         let w=s.edit_section(0,zero(),half).unwrap();
-        assert_eq!(w.acquired_pairs,0);assert!(w.reused_pairs>0);
+        assert_eq!(w.acquired_pairs,0);assert_eq!(w.cold_factors,0);
         assert_eq!(s.generation(),1);
         s.edit_blocker(0,Some(Blocker{z:8,rect:p})).unwrap();
         assert_eq!(s.observe(1,[2,2]).unwrap(),zero());

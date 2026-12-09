@@ -1310,3 +1310,23 @@ model arithmetic uses unbounded Python integers, not native i128
 range acceptance. Geometry fixture uses rational pi surrogate 22/7
 and exact finite point-sampled block mass extrema, not the actual
 native Region kernel or a continuum experiment. No GPU or CI.
+
+
+## Retained positive comparison factor and bordered refinement
+
+PositiveFactor retains a checked interval inverse of I-T for the actual
+nonnegative comparison coefficient box. Cold positive elimination
+applies to all identity RHS columns; emission-only edits use the retained
+inverse. To split coordinate p, retain the unchanged principal block
+using R_uu-R_up R_pu/R_pp. Nonnegative inverse entries and diagonal >=1
+are justified by strict contraction; intersect those constraints.
+Border with two children: U=C T_uf, V=T_fu C, Z=(I-T_ff-T_fu U)^-1,
+new inverse [[C+UZV,UZ],[ZV,Z]]. Unchanged coefficients must agree
+exactly; acquire only new row/column geometry. Positive pivots and
+determinant checked in interval arithmetic. Successful border uses
+quadratic matrix products, not cold cubic factorization; dependency
+inflation can refuse and explicitly fall back to cold factor. Separate
+cold/bordered/refused counts and retained coefficient count.
+Same-scene parent intersection remains mandatory. Current cap 64,
+dense inverse storage and complete row check remain; not an H-matrix
+or general sublinear scene algorithm. Native regressions written.
