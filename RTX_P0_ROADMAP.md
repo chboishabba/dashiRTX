@@ -1112,3 +1112,32 @@ the certified endpoint, wall IDs, length and reflection count without
 allowing safe Rust callers to construct arbitrary geometry receipts.
 Jones coefficients remain supplied in the certified first/second order;
 no material identity or physical frame validation is claimed.
+
+
+### Concrete multispectral receiver admission and phase-aligned sections
+
+SpectralReceiver binds multiple existing bounded source frontiers
+to the original CIE observer. Each additive source contribution has
+explicit bin, coherence mode and common phase mapping. Receiver
+coordinate charts must match; physical spectral measure, phase and
+radiometric calibration remain supplied premises. Missing fields are
+never zero. Same-field overlap meets enclosures; additive fields
+sum via the original coherent endpoint owner. This is the forward
+section counterpart of aperture synthesis, not a phase retrieval
+implementation or claimed superresolution.
+
+At each receiver node the actual bounded CIE/sRGB observer tests
+all acquired fields. Child regions inherit sound parent enclosures
+for the same revision; missing fields are acquired first, then
+a width/weight ordering heuristic. A refreshed same-field box
+intersects its parent enclosure; contradictions refuse. Stop
+acquiring when the actual colour is determined. Otherwise split the
+receiver domain; unresolved regions remain explicit. Equal child
+codes coarsen. Underlying source plans remain revision-safe and
+persistent. Parent priors are call-local; no stale priors cross
+edits. Region/field counts and full per-attempt reservations bound
+acquisition; actual counters report successful work. Regression
+source checks complete coverage refusal, actual CIE black admission,
+cache replay and phase/overlap distinctions. No native execution.
+This is a restricted common-frame calibrated-input consumer, not
+automatic spectral/phase calibration or general optical geometry.

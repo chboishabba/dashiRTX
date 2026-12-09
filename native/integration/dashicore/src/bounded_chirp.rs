@@ -667,10 +667,218 @@ impl BoundedSparseFrontier{
         Ok(BoundedReceiverCut{patches,complete,source_generation:self.generation(),work:w})
     }
 }
+/// Align one coherent contribution to a supplied common phase
+/// reference. This is forward rendering, not phase retrieval.
+pub fn align_field(field:C,turns:I)->R<C>{field.mul(phase_turns(turns)?)}
+/// Overlapping enclosures of the SAME pointwise field can intersect.
+/// Additive source contributions must instead be summed coherently.
+pub fn intersect_same_field(a:C,b:C)->R<C>{
+    let meet=|x:I,y:I|->R<I>{
+        let [l,h]=x.endpoints();let [m,n]=y.endpoints();
+        if l.max(m)>h.min(n){return Err("contradictory common field enclosures")}
+        I::new(l.max(m),h.min(n))
+    };
+    Ok(C{re:meet(a.re,b.re)?,im:meet(a.im,b.im)?})
+}
+use dashi_rtx::operator_chart::{Cie1931Observer,Cie1931Samples,EnergyInterval};
+/// One additive physical field contribution, with its original bounded
+/// source owner. All contributors use the same normalized receiver chart,
+/// calibrated spectral bins and mode units. Phase turns map its field
+/// into the common detector frame. Orthogonal/incoherent modes use
+/// distinct mode IDs, not arbitrary phases.
+pub struct SpectralFieldSource{
+    bin:usize,mode:usize,phase:C,frontier:BoundedSparseFrontier,
+}
+impl SpectralFieldSource{
+    pub fn new(bin:usize,mode:usize,phase_turn_offset:I,frontier:BoundedSparseFrontier)->R<Self>{
+        if bin>=Cie1931Samples::BINS{return Err("spectral field bin")}
+        Ok(Self{bin,mode,phase:phase_turns(phase_turn_offset)?,frontier})
+    }
+}
+#[derive(Clone,Copy,Debug)]
+pub struct SpectralReceiverPatch{
+    pub domain:[I;2],pub code:Option<[u8;3]>,pub unresolved:Option<&'static str>,
+}
+#[derive(Default,Debug)]
+pub struct SpectralReceiverWork{
+    pub regions:usize,pub receiver_splits:usize,pub coarsened:usize,
+    pub field_attempts:usize,pub field_failures:usize,pub parent_enclosures:usize,
+    pub observer_tests:usize,pub field_plan_hits:usize,pub support_visits:usize,
+    pub refreshed_rows:usize,pub summaries:usize,pub support_reserved:usize,
+    pub summaries_reserved:usize,
+}
+#[derive(Debug)]
+pub struct SpectralReceiverReceipt{
+    pub patches:Vec<SpectralReceiverPatch>,pub complete:bool,
+    pub source_generations:Vec<u64>,pub diffuse_generation:u64,pub work:SpectralReceiverWork,
+}
+/// Concrete multispectral producer/consumer of the original bounded
+/// receiver frontier and original CIE observer. Calibration, exposure,
+/// common spatial/phase frames and spectral quadrature are explicit
+/// caller premises. The diffuse term uses the same Q80 energy units
+/// as the squared coherent amplitudes. No free dense reference image.
+pub struct SpectralReceiver{
+    sources:Vec<SpectralFieldSource>,observer:Cie1931Observer,
+    diffuse:Vec<EnergyInterval>,mode_weights:Vec<u128>,diffuse_generation:u64,
+}
+impl SpectralReceiver{
+    pub fn new(sources:Vec<SpectralFieldSource>,observer:Cie1931Observer,
+        diffuse:Vec<EnergyInterval>,mode_weights:Vec<u128>)->R<Self>{
+        if sources.len()>4096||diffuse.len()!=Cie1931Samples::BINS||
+            mode_weights.len()>1_000_000||sources.iter().any(|s|s.mode>=mode_weights.len()){
+            return Err("spectral receiver domain")
+        }
+        if let Some(first)=sources.first(){
+            if sources.iter().any(|s|s.frontier.view_center!=first.frontier.view_center||
+                s.frontier.view_half!=first.frontier.view_half){
+                return Err("spectral receiver incompatible spatial charts")
+            }
+        }
+        Ok(Self{sources,observer,diffuse,mode_weights,diffuse_generation:0})
+    }
+    pub fn edit_source_texel(&mut self,source:usize,x:u32,y:u32,value:Complex)->R<DirectionalEditWork>{
+        self.sources.get_mut(source).ok_or("spectral source index")?.frontier.edit_texel(x,y,value)
+    }
+    pub fn replace_diffuse(&mut self,diffuse:Vec<EnergyInterval>)->R<()>{
+        if diffuse.len()!=Cie1931Samples::BINS{return Err("spectral diffuse extent")}
+        if diffuse==self.diffuse{return Ok(())}
+        let generation=self.diffuse_generation.checked_add(1).ok_or("spectral diffuse generation")?;
+        self.diffuse=diffuse;self.diffuse_generation=generation;Ok(())
+    }
+    fn admit_fields(&self,fields:&[Option<C>])->R<Option<[u8;3]>>{
+        // Missing contributions are never interpreted as zero.
+        if fields.iter().any(Option::is_none){return Ok(None)}
+        let endpoints=self.sources.iter().zip(fields).map(|(s,f)|
+            CertifiedDelayPlan::endpoint(s.bin,s.mode,f.expect("complete field")))
+            .collect::<R<Vec<_>>>()?;
+        self.observer.admit_d65_srgb(&self.diffuse,&self.mode_weights,&endpoints,
+            CertifiedDelayPlan::ENERGY_DEN)
+    }
+    /// Coarse-first selective field refinement. A valid parent box is a
+    /// sound prior for every child in the SAME immutable query revision.
+    /// Try the actual observer before reacquiring fields; refine missing
+    /// fields first, then an inexpensive uncertainty proxy. After each
+    /// refresh test the terminal code and stop if sufficient. All unused
+    /// fields retain their enclosing parent priors. No stale priors cross
+    /// an edit: only the underlying revision-safe field plans persist.
+    pub fn acquire(&mut self,domain:[I;2],max_regions:usize,fields_per_region:usize,
+        support_per_field:usize,summaries_per_field:usize)->R<SpectralReceiverReceipt>{
+        if max_regions==0||max_regions>1_000_000||fields_per_region>4096||
+            support_per_field==0||support_per_field>1_000_000||
+            summaries_per_field>16_000_000||
+            max_regions.checked_mul(self.sources.len().max(1)).filter(|&n|n<=1_000_000).is_none()||
+            domain.iter().any(|x|x.endpoints()[0]< -SCALE||x.endpoints()[1]>SCALE){
+            return Err("spectral receiver budget or domain")
+        }
+        let cap=max_regions.checked_mul(fields_per_region.min(self.sources.len()))
+            .ok_or("spectral field budget")?;
+        cap.checked_mul(support_per_field).ok_or("spectral support budget")?;
+        cap.checked_mul(summaries_per_field).ok_or("spectral summary budget")?;
+        let empty=|domain|SpectralReceiverPatch{domain,code:None,unresolved:None};
+        let mut nodes=vec![(empty(domain),None::<[usize;2]>)];
+        let mut pending=vec![(0usize,vec![None::<C>;self.sources.len()])];
+        let mut w=SpectralReceiverWork::default();
+        while let Some((id,mut fields))=pending.pop(){
+            let region=nodes[id].0.domain;w.regions+=1;
+            w.parent_enclosures+=fields.iter().filter(|v|v.is_some()).count();
+            w.observer_tests+=1;
+            let mut code=self.admit_fields(&fields)?;
+            if code.is_none(){
+                let mut order:Vec<usize>=(0..fields.len()).collect();
+                // This is only an ordering heuristic. All admission uses
+                // the actual complete CIE field enclosure.
+                let score=|i:usize|match fields[i]{
+                    None=>(true,u128::MAX),
+                    Some(z)=>{
+                        let [l,h]=z.re.endpoints();let [m,n]=z.im.endpoints();
+                        let width=h.abs_diff(l).saturating_add(n.abs_diff(m));
+                        let weight=self.mode_weights[self.sources[i].mode];
+                        (false,width.saturating_mul(weight))
+                    }
+                };
+                order.sort_by_key(|&i|std::cmp::Reverse(score(i)));
+                for i in order.into_iter().take(fields_per_region){
+                    w.field_attempts+=1;w.support_reserved+=support_per_field;
+                    w.summaries_reserved+=summaries_per_field;
+                    let s=&mut self.sources[i];
+                    match s.frontier.observe_region(region,support_per_field,summaries_per_field){
+                        Ok((field,work))=>{
+                            w.field_plan_hits+=work.plan_hits;w.support_visits+=work.support_visits;
+                            w.refreshed_rows+=work.refreshed_rows;w.summaries+=work.summaries;
+                            let aligned=field.mul(s.phase)?;
+                            fields[i]=Some(match fields[i]{
+                                Some(old)=>intersect_same_field(old,aligned)?,
+                                None=>aligned,
+                            });
+                        },
+                        Err(_)=>{w.field_failures+=1;continue},
+                    }
+                    w.observer_tests+=1;code=self.admit_fields(&fields)?;
+                    if code.is_some(){break}
+                }
+            }
+            nodes[id].0.code=code;
+            if code.is_some(){continue}
+            nodes[id].0.unresolved=Some("spectral observation unresolved");
+            if nodes.len()+2<=max_regions{
+                if let Some([left,right])=split_receiver(region)?{
+                    let first=nodes.len();nodes[id].1=Some([first,first+1]);
+                    nodes.push((empty(left),None));nodes.push((empty(right),None));
+                    pending.push((first+1,fields.clone()));pending.push((first,fields));
+                    w.receiver_splits+=1;
+                }
+            }
+        }
+        for id in (0..nodes.len()).rev(){
+            if let Some([l,r])=nodes[id].1{
+                if let (Some(x),Some(y))=(nodes[l].0.code,nodes[r].0.code){
+                    if x==y{nodes[id].0.code=Some(x);nodes[id].0.unresolved=None;
+                        nodes[id].1=None;w.coarsened+=1;}
+                }
+            }
+        }
+        let mut patches=Vec::new();let mut todo=vec![0usize];
+        while let Some(id)=todo.pop(){
+            if let Some([l,r])=nodes[id].1{todo.push(r);todo.push(l)}
+            else{patches.push(nodes[id].0)}
+        }
+        let complete=patches.iter().all(|p|p.code.is_some());
+        Ok(SpectralReceiverReceipt{patches,complete,
+            source_generations:self.sources.iter().map(|s|s.frontier.generation()).collect(),
+            diffuse_generation:self.diffuse_generation,work:w})
+    }
+}
 #[cfg(test)]
 mod sparse_tests{
     use super::*;
     use dashi_rtx::angular_spectrum::{DirectionalView,WaveSection};
+    #[test]fn concrete_spectral_receiver_and_phase_sections(){
+        use dashi_rtx::operator_chart::CieSupport;
+        let make=||{
+            let source=MomentSource::new_grammar(&[WaveSection::Uniform(Complex{re:0.,im:0.})],0,0).unwrap();
+            let v=DirectionalView{center:[0.,0.],half:[0.01;2],gap:1.,wavelength:0.2,tolerance:0.001};
+            BoundedSparseFrontier::from_source(source,[0.;2],[0.01;2],v,zero(),100).unwrap()
+        };
+        let table=Cie1931Samples::bundled().unwrap();
+        let observer=table.compile(CieSupport::PointSamples,&[]).unwrap();
+        let mut scene=SpectralReceiver::new(vec![
+            SpectralFieldSource::new(140,0,zero(),make()).unwrap(),
+            SpectralFieldSource::new(141,0,zero(),make()).unwrap()],
+            observer,vec![EnergyInterval::exact(0);Cie1931Samples::BINS],vec![1]).unwrap();
+        let root=[I::new(-SCALE/4,SCALE/4).unwrap(),zero()];
+        let partial=scene.acquire(root,1,1,100,100).unwrap();
+        assert!(!partial.complete);assert!(partial.patches[0].code.is_none());
+        let full=scene.acquire(root,1,2,100,100).unwrap();
+        assert!(full.complete);assert_eq!(full.patches[0].code,Some([0;3]));
+        let repeat=scene.acquire(root,1,2,1,0).unwrap();
+        assert!(repeat.complete);assert_eq!(repeat.work.field_plan_hits,2);
+        assert_eq!(repeat.work.support_visits,0);assert_eq!(repeat.work.summaries,0);
+        let v=real(one());let flipped=align_field(v,I::ratio(1,2).unwrap()).unwrap();
+        assert!(flipped.re.endpoints()[0]<=-SCALE&&flipped.re.endpoints()[1]>=-SCALE);
+        let wide=C{re:I::new(-SCALE,SCALE).unwrap(),im:zero()};
+        assert_eq!(intersect_same_field(wide,v).unwrap(),v);
+        assert!(intersect_same_field(v,flipped).is_err());
+    }
     #[test]fn adaptive_receiver_cover_and_observation_coarsening(){
         let source=MomentSource::new_grammar(&[WaveSection::Uniform(Complex{re:1.,im:0.})],0,1).unwrap();
         let view=DirectionalView{center:[0.1,-0.2],half:[0.01;2],gap:1.,wavelength:0.2,tolerance:0.0001};
