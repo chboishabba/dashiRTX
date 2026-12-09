@@ -1423,3 +1423,16 @@ remain reference paths. Source tree lookup is proportional to visited
 tree nodes, but leaf Vec insertion and full physical revision hull
 refresh are still linear; geometry cache invalidation scans retained
 pairs. No general sublinear guarantee. Native tests source-written.
+
+
+### Independent complete hierarchical row receipt
+
+Executed exact finite model native/tests/rtx_hierarchical_row_model.py
+(blob a7eb4d0be324900380a91db1f6a714d71f686321) on 120 fixtures,
+696 budgeted queries, 4,518 cut replacement/coverage checks.
+Full-budget cohort: 6,241 acquired nodes vs 8,783 full binary tree
+nodes, 58 root-only stops (including uniform-field and occlusion
+cases). Every query encloses the exact finite source sum and
+increasing budgets never widen the retained meet. Counts are
+model node visits, not native geometry execution or frame timing.
+Actual Rust integration and Agda kernel remain unexecuted.
