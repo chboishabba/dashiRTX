@@ -439,7 +439,8 @@ mod sparse_tests{
     use super::*;
     use dashi_rtx::angular_spectrum::{DirectionalView,WaveSection};
     #[test]fn bounded_producer_without_float_cut(){
-        let source=MomentSource::new(&[WaveSection::Uniform(Complex{re:1.,im:0.})],0,3,0).unwrap();
+        let source=MomentSource::new_grammar(&[WaveSection::Uniform(Complex{re:1.,im:0.})],0,3).unwrap();
+        assert_eq!(source.work().summaries,0);
         let view=DirectionalView{center:[0.1,-0.2],half:[0.1;2],gap:1.,wavelength:0.02,tolerance:0.0001};
         let mut b=BoundedSparseFrontier::from_source(source,[0.;2],[0.2;2],view,zero(),10000).unwrap();
         let uv=[0.25,-0.5];
@@ -462,6 +463,11 @@ mod sparse_tests{
         }
         let (again,w)=b.observe_with_budgets(uv,10000,0).unwrap();
         assert_eq!(again,field);assert_eq!(w.summaries,0);
+        let edit=b.edit_texel(0,0,Complex{re:2.,im:0.}).unwrap();
+        assert_eq!(edit.source_nodes,4);assert_eq!(edit.corrected_moments,0);
+        let (changed,w)=b.observe_with_budgets(uv,10000,10000).unwrap();
+        assert!(w.cache_hits>0);assert_eq!(b.generation(),1);
+        b.clear_cache();assert_eq!(b.observe_with_budgets(uv,10000,10000).unwrap().0,changed);
     }
     #[test]fn exact_dyadic_and_immutable_source_reuse(){
         assert_eq!(dyadic(0.5).unwrap().endpoints(),[SCALE/2;2]);

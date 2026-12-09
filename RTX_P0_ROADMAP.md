@@ -821,3 +821,16 @@ available in this environment; native tests are source-written, not run.
 Next: grammar-only source construction/edit separation, persistent
 regional support and local envelope reuse, actual bounded material
 interaction and calibrated comparison. No CI or GPU.
+
+
+### Grammar-only native source construction
+
+MomentSource::new_grammar uses the same original validation, placement
+and append-only source IDs, but does not materialize floating moment
+blocks. Its edit stages only the replacement leaf and ancestor nodes,
+then publishes root/generation atomically after capacity checks.
+Legacy materialized MomentSource behavior is retained; missing legacy
+moment sections refuse. The bounded producer regression now starts from
+grammar-only construction and checks zero eager summaries, a depth-3
+edit of four nodes with zero floating moment corrections, retained reuse
+and identical cold bounds. Native compilation remains unexecuted.

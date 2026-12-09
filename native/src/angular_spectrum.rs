@@ -374,6 +374,7 @@ pub struct MomentWork{pub summaries:usize,pub translation_terms:usize,pub cache_
 pub struct MomentSource{
     nodes:Vec<WaveSection>,depth:u8,root:usize,degree:usize,
     blocks:BTreeMap<(usize,u8),MomentBlock>,work:MomentWork,generation:u64,
+    materialized:bool,
 }
 fn translation(degree:usize,offset:f64)->Vec<Vec<f64>>{
     let mut rows=vec![vec![1.]];
@@ -389,6 +390,15 @@ impl MomentSource{
     /// Repeated uniform and repeated branch placements share their local
     /// moments, regardless of their eventual spatial offset.
     pub fn new(nodes:&[WaveSection],root:usize,depth:u8,degree:usize)->Result<Self,&'static str>{
+        Self::new_inner(nodes,root,depth,degree,true)
+    }
+    /// Same validated immutable source grammar, without eager floating
+    /// moment construction. Only grammar consumers may use this mode;
+    /// legacy section/character requests refuse missing moment blocks.
+    pub fn new_grammar(nodes:&[WaveSection],root:usize,depth:u8)->Result<Self,&'static str>{
+        Self::new_inner(nodes,root,depth,0,false)
+    }
+    fn new_inner(nodes:&[WaveSection],root:usize,depth:u8,degree:usize,materialized:bool)->Result<Self,&'static str>{
         if nodes.is_empty()||nodes.len()>1_000_000||root>=nodes.len()||depth>12||degree>24{
             return Err("moment source domain")
         }
@@ -404,9 +414,12 @@ impl MomentSource{
             if h>12{return Err("wave source height")}heights.push(h);
         }
         if heights[root]>depth{return Err("wave source placement")}
-        let mut result=Self{nodes:nodes.to_vec(),depth,root,degree,blocks:BTreeMap::new(),work:MomentWork::default(),generation:0};
-        let trans=[translation(degree,-2./3.),translation(degree,0.),translation(degree,2./3.)];
-        result.build(root,depth,&trans)?;Ok(result)
+        let mut result=Self{nodes:nodes.to_vec(),depth,root,degree,blocks:BTreeMap::new(),work:MomentWork::default(),generation:0,materialized};
+        if materialized{
+            let trans=[translation(degree,-2./3.),translation(degree,0.),translation(degree,2./3.)];
+            result.build(root,depth,&trans)?;
+        }
+        Ok(result)
     }
     fn build(&mut self,id:usize,h:u8,t:&[Vec<Vec<f64>>;3])->Result<(),&'static str>{
         if self.blocks.contains_key(&(id,h)){self.work.cache_hits+=1;return Ok(())}
@@ -559,6 +572,18 @@ impl MomentSource{
         let WaveSection::Uniform(old)=self.nodes[id] else{return Err("invalid edit leaf")};
         if old.re==value.re&&old.im==value.im{return Ok(MomentEditWork::default())}
         let n=self.degree+1;let count=path.len()+1;
+        if !self.materialized{
+            if self.nodes.len()+count>1_000_000{return Err("moment edit storage budget")}
+            let generation=self.generation.checked_add(1).ok_or("moment generation")?;
+            let base=self.nodes.len();let mut staged=vec![WaveSection::Uniform(value)];
+            let mut new_id=base;
+            for (id,_,_,_,_,slot) in path.into_iter().rev(){
+                let mut cs=match self.nodes[id]{WaveSection::Uniform(_)=>[id;9],WaveSection::Branch(cs)=>cs};
+                cs[slot]=new_id;new_id=base+staged.len();staged.push(WaveSection::Branch(cs));
+            }
+            self.nodes.extend(staged);self.root=new_id;self.generation=generation;
+            return Ok(MomentEditWork{new_sections:count,corrected_moments:0})
+        }
         if self.nodes.len()+count>1_000_000||(self.blocks.len()+count)*n*n>2_000_000{
             return Err("moment edit storage budget")
         }
