@@ -8,12 +8,12 @@ use std::collections::BinaryHeap;
 use std::cmp::Ordering;
 const LIMIT:i64=1_000_000;
 pub const SCALE:i128=1_i128<<40;
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub struct Rect {pub lo:[i64;2],pub hi:[i64;2]}
 impl Rect {
     fn valid(self)->bool {(0..2).all(|i| self.lo[i]>=-LIMIT && self.hi[i]<=LIMIT && self.lo[i]<=self.hi[i])}
     fn area(self)->i128 {(self.hi[0]-self.lo[0]) as i128*(self.hi[1]-self.lo[1]) as i128}
-    fn split(self)->Option<(Self,Self)> {
+    pub fn split(self)->Option<(Self,Self)> {
         let w=self.hi[0]-self.lo[0];let h=self.hi[1]-self.lo[1];
         let i=if w>=h {0}else{1};
         if self.hi[i]-self.lo[i]<2{return None}
@@ -464,7 +464,7 @@ fn replace_rgb(total:[Bound;3],old:[Bound;3],new:[Bound;3])->[Bound;3]{
     std::array::from_fn(|i|Bound{lo:total[i].lo-old[i].lo+new[i].lo,
         hi:total[i].hi-old[i].hi+new[i].hi})
 }
-fn intersects_footprint(p:Rect,s:Rect,gap:i64,b:Blocker)->bool{
+pub fn intersects_footprint(p:Rect,s:Rect,gap:i64,b:Blocker)->bool{
     let d=gap as i128;let z=b.z as i128;let q=d-z;
     (0..2).all(|i|{
         let lo=q*p.lo[i] as i128+z*s.lo[i] as i128;

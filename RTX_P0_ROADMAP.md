@@ -1254,3 +1254,26 @@ SCC solver, spatial/angular closure residuals, calibrated physical
 phase/radiometry, geometry-revision support and selective acquisition
 of unresolved physical coefficients. Native/kernel acceptance and
 resident Vulkan matched-quality timing remain outstanding.
+
+
+## Virtualized pointwise diffuse surface sections — 2026-12-09
+
+The preceding uniform integrated-energy model is retained, but no longer
+needed as a closure assumption for the new restricted two-plane solver.
+SurfaceSectionResident partitions the literal original parallel rectangles
+into closed finite leaves (disjoint interiors), each with declared
+constant emission/reflectance. Outgoing radiosity DENSITY may vary at every
+point. Region's uniform-in-receiver source-integral bounds give
+nonnegative matrix boxes for the pointwise comparison equations; no
+area ratio is applied. Strict upper row contraction and positive interval
+Schur pivots are checked; a <=64-state block solve encloses the lower and
+upper comparison solutions and thus the continuum fixed point under the
+declared diffuse integral model. No arbitrary spatial uniformity claim.
+Refinement preserves same-physical-scene parent bounds by intersection.
+Material/emission edits invalidate old physical fields but retain kernel
+pairs. Blocker edits invalidate old/new projected footprint pairs using
+original intersects_footprint; stage the cache and scene before publication.
+Hitscan reads pointwise enclosure, hull at shared boundaries. Full dense
+block solve after cut change, no sublinear claim. Native written tests
+only. Remaining: certified observer-directed patch selection, coarse
+residual solve, general orientation, spectral integration and acceptance.

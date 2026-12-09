@@ -358,6 +358,191 @@ pub fn acquire_diffuse_energy(region:&dashi_rtx::region_transfer::Region,
     let coefficient=kernel.mul(I::ratio(receiver,source)?)?.mul(reflectance)?.quotient(pi)?;
     Ok((coefficient,receipt))
 }
+/// Direct nonnegative interval Schur elimination of X=E+TX.
+/// Entry boxes are independent conservative enclosures; all actual
+/// matrices must be strictly row contractive. Positive pivots are
+/// checked after each elimination, not assumed from rounded arithmetic.
+/// The caller owns physical units. Returns one enclosing vector, not
+/// a claim that interval arithmetic is associative or exact.
+pub fn positive_block_solve(mut t:Vec<Vec<I>>,mut b:Vec<I>)->R<(Vec<I>,usize)>{
+    let n=b.len();
+    if n==0||n>64||t.len()!=n||t.iter().any(|r|r.len()!=n)||
+        b.iter().any(|v|v.endpoints()[0]<0){return Err("positive block domain")}
+    for row in &t{
+        let mut q=0;
+        for &v in row{q=checked_sum(q,passive_bound(v)?)?;}
+        if q>=SCALE{return Err("positive block contraction")}
+    }
+    let mut work=0;
+    // Normalize the eliminated row; substitution keeps all remaining
+    // coefficients and right-hand sides nonnegative.
+    for k in 0..n{
+        let pivot=one().sub(t[k][k])?;
+        if pivot.endpoints()[0]<=0{return Err("positive block pivot")}
+        b[k]=b[k].quotient(pivot)?;
+        for j in k+1..n{t[k][j]=t[k][j].quotient(pivot)?;}
+        for i in k+1..n{
+            let w=t[i][k];if w.endpoints()[1]==0{continue}
+            b[i]=b[i].add(w.mul(b[k])?)?;
+            for j in k+1..n{
+                t[i][j]=t[i][j].add(w.mul(t[k][j])?)?;work+=1;
+            }
+        }
+    }
+    for i in (0..n).rev(){
+        for j in i+1..n{b[i]=b[i].add(t[i][j].mul(b[j])?)?;work+=1;}
+    }
+    Ok((b,work))
+}
+use dashi_rtx::region_transfer::{Rect,Blocker,Region,intersects_footprint};
+/// A surface section stores outgoing radiosity density, not total power.
+/// Constant emission and diffuse reflectance on each current section;
+/// the actual outgoing field may vary at every point within the section.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct SurfaceSection{
+    pub plane:usize,pub rect:Rect,pub emission:I,pub reflectance:I,
+}
+#[derive(Default,Debug)]
+pub struct SurfaceSectionWork{
+    pub acquired_pairs:usize,pub reused_pairs:usize,pub kernel_cells:usize,
+    pub blocker_tests:usize,pub block_products:usize,pub inherited_bounds:usize,
+}
+type SectionPair=(usize,Rect,Rect);
+/// Two facing planar diffuse surfaces, no same-plane transfer. Geometry
+/// is restricted to the original Region producer. A leaf cover is
+/// created by exact rectangle splitting; interiors are disjoint.
+/// Geometry-only pair boxes survive material/illumination changes.
+/// A new cut may cost a dense <=64-state block solve: this is not a
+/// claim of sublinear global refinement or general scene acquisition.
+pub struct SurfaceSectionResident{
+    sections:Vec<SurfaceSection>,field:Vec<I>,gap:i64,blockers:Vec<Blocker>,
+    geometry:BTreeMap<SectionPair,I>,generation:u64,cache_limit:usize,
+    tolerance:i128,max_cells:usize,
+}
+fn meet_density(a:I,b:I)->R<I>{
+    let [l,h]=a.endpoints();let [m,n]=b.endpoints();
+    I::new(l.max(m),h.min(n))
+}
+impl SurfaceSectionResident{
+    pub fn new(a:SurfaceSection,b:SurfaceSection,gap:i64,blockers:Vec<Blocker>,
+        tolerance:i128,max_cells:usize,cache_limit:usize)->R<(Self,SurfaceSectionWork)>{
+        if a.plane!=0||b.plane!=1||tolerance<0||max_cells==0||max_cells>1_000_000||
+            cache_limit>1_000_000{return Err("surface section domain")}
+        Region::new(a.rect,b.rect,gap,blockers.clone())?;
+        Region::new(b.rect,a.rect,gap,vec![])?;
+        let mut s=Self{sections:vec![a,b],field:vec![],gap,blockers,
+            geometry:BTreeMap::new(),generation:0,cache_limit,tolerance,max_cells};
+        let (field,w)=s.solve_cut(&s.sections.clone())?;s.field=field;Ok((s,w))
+    }
+    pub fn sections(&self)->&[SurfaceSection]{&self.sections}
+    pub fn fields(&self)->&[I]{&self.field}
+    pub fn generation(&self)->u64{self.generation}
+    fn solve_cut(&mut self,sections:&[SurfaceSection])->R<(Vec<I>,SurfaceSectionWork)>{
+        let n=sections.len();
+        if n>64||sections.iter().any(|s|s.emission.endpoints()[0]<0){
+            return Err("surface section capacity or emission")
+        }
+        let mut w=SurfaceSectionWork::default();let mut t=vec![vec![zero();n];n];
+        let pi=I::new(3454217652357,3454217652358)?;
+        for (i,r) in sections.iter().enumerate(){
+            passive_bound(r.reflectance)?;
+            for (j,s) in sections.iter().enumerate(){
+                if r.plane==s.plane{continue}
+                let key=(r.plane,r.rect,s.rect);
+                let kernel=if let Some(&v)=self.geometry.get(&key){w.reused_pairs+=1;v}
+                else{
+                    let blockers=self.blockers.iter().map(|&b|if r.plane==0{b}
+                        else{Blocker{z:self.gap-b.z,rect:b.rect}}).collect();
+                    let region=Region::new(r.rect,s.rect,self.gap,blockers)?;
+                    let receipt=region.acquire(self.tolerance,self.max_cells)?;
+                    w.acquired_pairs+=1;w.kernel_cells+=receipt.cells_evaluated;
+                    w.blocker_tests+=receipt.blocker_tests;
+                    let k=I::new(receipt.bound.lo,receipt.bound.hi)?.quotient(pi)?;
+                    if self.geometry.len()<self.cache_limit{self.geometry.insert(key,k);}
+                    k
+                };
+                // Pointwise density transport: NO receiver/source area
+                // ratio. Region already integrates the source measure.
+                t[i][j]=kernel.mul(r.reflectance)?;
+            }
+        }
+        // Comparison theorem: L<=true continuum field<=U, where
+        // L=(I-T_low)^-1 E_low and U=(I-T_high)^-1 E_high.
+        // The interval solve encloses both endpoint systems. Nonnegative
+        // kernel and complete partition are essential. Strict upper row
+        // contraction also bounds the physical integral operator.
+        let (field,products)=positive_block_solve(t,sections.iter().map(|s|s.emission).collect())?;
+        w.block_products=products;Ok((field,w))
+    }
+    /// Same physical scene, finer representation. Intersect every
+    /// resulting enclosure with its old parent (including unchanged
+    /// leaves). Failed solve leaves the old cut and field published.
+    pub fn refine(&mut self,index:usize)->R<SurfaceSectionWork>{
+        let parent=*self.sections.get(index).ok_or("surface section index")?;
+        let (a,b)=parent.rect.split().ok_or("surface section terminal")?;
+        let mut sections=self.sections.clone();
+        sections[index].rect=a;sections.insert(index+1,SurfaceSection{rect:b,..parent});
+        let (mut field,mut w)=self.solve_cut(&sections)?;
+        for (i,v) in field.iter_mut().enumerate(){
+            let old=if i<=index{i}else{i-1};
+            *v=meet_density(*v,self.field[old])?;w.inherited_bounds+=1;
+        }
+        self.sections=sections;self.field=field;Ok(w)
+    }
+    /// A material or emission edit changes the physical problem;
+    /// old field envelopes are NOT intersected. Geometry is reusable.
+    pub fn edit_section(&mut self,index:usize,emission:I,reflectance:I)->R<SurfaceSectionWork>{
+        let mut sections=self.sections.clone();
+        let s=sections.get_mut(index).ok_or("surface section index")?;
+        if s.emission==emission&&s.reflectance==reflectance{return Ok(SurfaceSectionWork::default())}
+        s.emission=emission;s.reflectance=reflectance;
+        let generation=self.generation.checked_add(1).ok_or("surface generation")?;
+        let (field,w)=self.solve_cut(&sections)?;
+        self.sections=sections;self.field=field;self.generation=generation;Ok(w)
+    }
+    /// A blocker change invalidates geometry pairs only where old OR
+    /// new projected footprints intersect. Includes zero coefficients.
+    /// Stage on an isolated cache to keep the old scene atomic on refusal.
+    pub fn edit_blocker(&mut self,slot:usize,new:Option<Blocker>)->R<SurfaceSectionWork>{
+        if slot>self.blockers.len()||slot==self.blockers.len()&&new.is_none(){
+            return Err("surface blocker index")
+        }
+        let old=self.blockers.get(slot).copied();if old==new{return Ok(SurfaceSectionWork::default())}
+        let mut blockers=self.blockers.clone();
+        match (old,new){
+            (Some(_),Some(b))=>blockers[slot]=b,
+            (Some(_),None)=>{blockers.remove(slot);},
+            (None,Some(b))=>blockers.push(b),
+            _=>return Err("surface blocker edit"),
+        }
+        // Validate even if all retained pairs happen to be disjoint.
+        let a=self.sections.iter().find(|s|s.plane==0).ok_or("surface plane")?;
+        let b=self.sections.iter().find(|s|s.plane==1).ok_or("surface plane")?;
+        Region::new(a.rect,b.rect,self.gap,blockers.clone())?;
+        let generation=self.generation.checked_add(1).ok_or("surface generation")?;
+        let mut geometry=self.geometry.clone();
+        geometry.retain(|&(p,r,s),_|![old,new].into_iter().flatten().any(|mut b|{
+            if p==1{b.z=self.gap-b.z;}intersects_footprint(r,s,self.gap,b)
+        }));
+        let mut trial=Self{sections:self.sections.clone(),field:vec![],gap:self.gap,blockers,
+            geometry,generation,cache_limit:self.cache_limit,tolerance:self.tolerance,max_cells:self.max_cells};
+        let (field,w)=trial.solve_cut(&trial.sections.clone())?;trial.field=field;
+        *self=trial;Ok(w)
+    }
+    /// Pointwise field bound for a hitscan location. At shared closed
+    /// boundaries hull the adjacent sections (safe for either material).
+    pub fn observe(&self,plane:usize,point:[i64;2])->R<I>{
+        let mut result:Option<I>=None;
+        for (s,&z) in self.sections.iter().zip(&self.field){
+            if s.plane==plane&&(0..2).all(|i|s.rect.lo[i]<=point[i]&&point[i]<=s.rect.hi[i]){
+                result=Some(match result{None=>z,Some(a)=>{
+                    let [l,h]=a.endpoints();let [m,n]=z.endpoints();I::new(l.min(m),h.max(n))?
+                }});
+            }
+        }
+        result.ok_or("surface observation outside cover")
+    }
+}
 impl PassiveNetwork{
     /// Discover strongly connected components from the fixed structural
     /// support (including zero-weight slots). Eligible components have
@@ -554,6 +739,26 @@ mod tests{
     fn contains(v:I,x:f64){
         let [l,h]=v.endpoints();let scale=SCALE as f64;
         assert!(l as f64/scale-1e-12<=x&&x<=h as f64/scale+1e-12);
+    }
+    #[test]fn virtualized_surface_refines_same_physical_field(){
+        let p=Rect{lo:[0,0],hi:[8,8]};let half=I::ratio(1,2).unwrap();
+        let a=SurfaceSection{plane:0,rect:p,emission:one(),reflectance:half};
+        let b=SurfaceSection{plane:1,rect:p,emission:zero(),reflectance:half};
+        let (mut s,w)=SurfaceSectionResident::new(a,b,16,vec![],0,1,1000).unwrap();
+        assert_eq!(w.acquired_pairs,2);let prior=s.fields().to_vec();
+        s.refine(0).unwrap();let w=s.refine(2).unwrap();assert_eq!(s.sections().len(),4);
+        assert_eq!(s.generation(),0);assert_eq!(w.inherited_bounds,4);
+        for (leaf,z) in s.sections().iter().zip(s.fields()){
+            let [l,h]=z.endpoints();let [m,n]=prior[leaf.plane].endpoints();
+            assert!(m<=l&&h<=n);
+        }
+        let w=s.edit_section(0,zero(),half).unwrap();
+        assert_eq!(w.acquired_pairs,0);assert!(w.reused_pairs>0);
+        assert_eq!(s.generation(),1);
+        s.edit_blocker(0,Some(Blocker{z:8,rect:p})).unwrap();
+        assert_eq!(s.observe(1,[2,2]).unwrap(),zero());
+        s.edit_blocker(0,None).unwrap();
+        assert!(s.observe(1,[2,2]).unwrap().endpoints()[0]>0);
     }
     #[test]fn geometry_derived_passive_coupling_and_blocker_reopening(){
         use dashi_rtx::region_transfer::{Rect,Blocker,Region};
