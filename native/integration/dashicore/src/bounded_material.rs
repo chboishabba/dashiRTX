@@ -136,7 +136,7 @@ impl BoundedJones{
     /// Propagation phase is separate unless already included in blocks.
     pub fn mirror_run(run:&dashi_rtx::optical_chart::MirrorRun,first:Self,second:Self)
         ->R<(Self,usize)>{
-        if run.reflections==0{return Ok((Self::identity(),0))}
+        if run.reflection_count()==0{return Ok((Self::identity(),0))}
         let (n,tail)=run.pairs();
         let (mut out,mut work)=if n==0{(Self::identity(),0)}
             else{let (p,w)=first.then(second)?.power(n)?;(p,w+1)};
@@ -150,7 +150,8 @@ impl BoundedJones{
     pub fn mirror_run_with_phase(run:&dashi_rtx::optical_chart::MirrorRun,
         first:Self,second:Self,cycles_per_unit:I)->R<(Self,usize)>{
         if cycles_per_unit.endpoints()[0]<=0{return Err("mirror run frequency")}
-        let length=I::ratio(run.length_squared_num,run.length_squared_den)?.sqrt()?;
+        let (num,den)=run.length_squared();
+        let length=I::ratio(num,den)?.sqrt()?;
         let phase=phase_turns(length.mul(cycles_per_unit)?)?;
         let (j,w)=Self::mirror_run(run,first,second)?;
         Ok((j.then(Self::diagonal([phase;2]))?,w+1))

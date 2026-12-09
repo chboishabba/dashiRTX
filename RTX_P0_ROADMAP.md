@@ -1105,3 +1105,10 @@ atomic refusal. This is not general scene geometry or a performance
 claim: two-patch direct solve has constant cost either way. General
 sparse surface graph acquisition, retained operator factorization,
 observer-selective residual updates, and physical calibration remain.
+
+
+MirrorRun geometry receipt fields are private; public accessors expose
+the certified endpoint, wall IDs, length and reflection count without
+allowing safe Rust callers to construct arbitrary geometry receipts.
+Jones coefficients remain supplied in the certified first/second order;
+no material identity or physical frame validation is claimed.

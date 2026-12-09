@@ -717,11 +717,17 @@ mod source_resident_tests{
 /// geometry unit. No RGB reflectivity is silently interpreted as amplitude.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct MirrorRun{
-    pub first:Option<u32>,pub second:Option<u32>,pub reflections:u64,
-    pub emitter:u32,pub endpoint_num:[i128;3],pub endpoint_den:i128,
-    pub outgoing:[i64;3],pub length_squared_num:i128,pub length_squared_den:i128,
+    first:Option<u32>,second:Option<u32>,reflections:u64,
+    emitter:u32,endpoint_num:[i128;3],endpoint_den:i128,
+    outgoing:[i64;3],length_squared_num:i128,length_squared_den:i128,
 }
 impl MirrorRun{
+    pub fn walls(self)->(Option<u32>,Option<u32>){(self.first,self.second)}
+    pub fn reflection_count(self)->u64{self.reflections}
+    pub fn emitter(self)->u32{self.emitter}
+    pub fn endpoint(self)->([i128;3],i128){(self.endpoint_num,self.endpoint_den)}
+    pub fn outgoing(self)->[i64;3]{self.outgoing}
+    pub fn length_squared(self)->(i128,i128){(self.length_squared_num,self.length_squared_den)}
     /// Number of complete alternating pairs and possible first-wall tail.
     pub fn pairs(self)->(u64,bool){(self.reflections/2,self.reflections%2!=0)}
 }
