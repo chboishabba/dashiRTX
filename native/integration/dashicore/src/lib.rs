@@ -323,3 +323,4 @@ mod certified_delay_tests{
 pub mod bounded_chirp;
 
 pub mod bounded_material;
+pub mod bounded_oriented;

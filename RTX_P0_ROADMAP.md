@@ -1489,3 +1489,36 @@ terms, and blocker invalidation scans retained cuts; no inverse
 incidence or sublinear global revision claim. Written native
 regressions for progressive replay, edits, exact blocked recovery,
 budget and release. Native unexecuted.
+
+
+## Oriented planar geometry and geometry-derived dielectric frames
+
+New bounded_oriented is a consumer of the original Q40 Interval,
+BoundedInterface, BoundedJones and optical_chart Surface carriers.
+Integer orthogonal rectangle charts admit nonparallel orientation;
+normal from exact edge cross product, strict affine separation from
+corner projection or AABB separation. For every receiver point in a
+normalized chart rectangle, acquire complete source-region bounds
+on the front-side Lambertian cos(theta_r)cos(theta_s)/(pi*r^2)
+integral. Opaque axis-aligned blocker segment footprints enclose
+crossings; fully blocked is exact zero, unresolved gives zero
+lower bound, disjoint is clear. If interval distance cannot exclude
+zero despite affine separation, use the planar cosine-weighted
+solid-angle upper mass 1, not an unbounded division. Complete
+source cut uses exact endpoint replacement and meet. Density and
+uniform integrated-energy consumers remain distinct; the latter
+can feed original PassiveNetwork. No arbitrary scene visibility
+claim: declared blockers complete for the pair.
+
+OrientedInterface derives incidence cosine, reflected direction,
+Snell transmission direction and common s/p basis from actual
+integer incident direction and oriented patch. Exact normal
+incidence uses chart tangent gauge; oblique s from raw cross
+product, p=s cross direction, retaining existing Fresnel convention.
+TIR has no propagating branch. Exact collinearity/positive direction
+required for incident-frame Jones transition. No next-hit discovery
+or automatically bound outgoing-to-incoming path yet. Written
+native tests include nonparallel mass, full occlusion, backface,
+normal and oblique incidence, TIR and shared-ray frame checks.
+Analytic planar mass bound and geometric continuum correspondence
+remain proof obligations; native compiler unavailable.
