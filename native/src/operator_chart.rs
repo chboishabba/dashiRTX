@@ -606,6 +606,131 @@ impl EnergyInterval{
         Self::new(spectral_mul(self.low,w)?,spectral_mul(self.high,w)?)
     }
 }
+/// Complete finite-reference residual certificate for the existing convex
+/// decoded spectral operator. The caller supplies a calibrated enclosure
+/// of EVERY response entry in the anchors' common numerator units,
+/// row-major (output,input). No assertion about unsampled wavelengths,
+/// angles, physical calibration, or generalization beyond that carrier.
+pub struct CertifiedMaterialMixture<'a>{
+    mixture:MaterialMixture<'a>,column_l1:Vec<u128>,checked_entries:usize,
+}
+impl<'a> CertifiedMaterialMixture<'a>{
+    /// Full finite reference acquisition, charged explicitly before reuse.
+    /// All matrices in the supplied box are nonnegative and passive:
+    /// the upper column sum must fit the original material denominator.
+    pub fn certify(mixture:MaterialMixture<'a>,reference:&[EnergyInterval],
+        entry_budget:usize)->Result<Self,&'static str>{
+        let n=mixture.bins;
+        let count=n.checked_mul(n).ok_or("material certificate extent")?;
+        if count>entry_budget||count>1_000_000||reference.len()!=count{
+            return Err("material certificate coverage or budget")
+        }
+        let base=mixture.terms[0].0.denominator();
+        let mut column_l1=vec![0u128;n];let mut column_high=vec![0u128;n];
+        for i in 0..n{for j in 0..n{
+            let bound=reference[i*n+j];
+            column_high[j]=spectral_add(column_high[j],bound.high)?;
+            if column_high[j]>base{return Err("material reference not uniformly passive")}
+            let mut nominal=0u128;
+            for (m,w) in &mixture.terms{
+                if *w!=0{nominal=spectral_add(nominal,spectral_mul(*w,m.entry(i,j)?)?)?;}
+            }
+            let lo=spectral_mul(bound.low,mixture.weight_den)?;
+            let hi=spectral_mul(bound.high,mixture.weight_den)?;
+            let error=nominal.abs_diff(lo).max(nominal.abs_diff(hi));
+            column_l1[j]=spectral_add(column_l1[j],error)?;
+        }}
+        Ok(Self{mixture,column_l1,checked_entries:count})
+    }
+    pub fn denominator(&self)->u128{self.mixture.denominator()}
+    pub fn checked_entries(&self)->usize{self.checked_entries}
+    pub fn column_residual_numerators(&self)->&[u128]{&self.column_l1}
+    /// Pull any nonnegative detector through the SAME certified mixture.
+    /// |w^T(A-M)_j| <= max_i(w_i) * sum_i |A_ij-M_ij|.
+    /// Positivity and passivity give independent endpoint caps.
+    pub fn pull_detector_bounds(&self,detector:&[u128])->Result<Vec<EnergyInterval>,&'static str>{
+        let nominal=self.mixture.pull_detector(detector)?;
+        let max_weight=*detector.iter().max().ok_or("material detector extent")?;
+        let cap=spectral_mul(max_weight,self.denominator())?;
+        nominal.into_iter().zip(&self.column_l1).map(|(v,&e)|{
+            let radius=spectral_mul(max_weight,e)?;
+            EnergyInterval::new(v.saturating_sub(radius),v.saturating_add(radius).min(cap))
+        }).collect()
+    }
+    /// Source and detector denominators are explicit. A caller can pass
+    /// the resulting enclosure directly to the existing terminal admission.
+    pub fn observe_detector_bounds(&self,detector:&[u128],detector_den:u128,
+        source:&[EnergyInterval],source_den:u128)->Result<(EnergyInterval,u128),&'static str>{
+        if detector_den==0||source_den==0||source.len()!=self.mixture.bins{
+            return Err("material bounded observation domain")
+        }
+        let rows=self.pull_detector_bounds(detector)?;
+        let mut out=EnergyInterval::exact(0);
+        for (row,x) in rows.into_iter().zip(source){
+            out=out.add(EnergyInterval::new(spectral_mul(row.low,x.low)?,
+                spectral_mul(row.high,x.high)?)?)?;
+        }
+        let den=spectral_mul(spectral_mul(self.denominator(),detector_den)?,source_den)?;
+        Ok((out,den))
+    }
+    /// Full spectral output enclosure, retaining the original low-rank
+    /// material apply. A common L1 residual cap encloses every output;
+    /// detector-specific pulling is generally tighter. Output numerators
+    /// have denominator self.denominator() * source_den.
+    pub fn apply_bounds(&self,source:&[EnergyInterval],source_den:u128)
+        ->Result<(Vec<EnergyInterval>,u128),&'static str>{
+        if source_den==0||source.len()!=self.mixture.bins{return Err("material bounded source domain")}
+        let lo:Vec<_>=source.iter().map(|x|x.low).collect();
+        let hi:Vec<_>=source.iter().map(|x|x.high).collect();
+        let lower=self.mixture.apply(&lo)?;let upper=self.mixture.apply(&hi)?;
+        let mut radius=0u128;let mut mass=0u128;
+        for (&e,&x) in self.column_l1.iter().zip(&hi){
+            radius=spectral_add(radius,spectral_mul(e,x)?)?;
+            mass=spectral_add(mass,x)?;
+        }
+        let cap=spectral_mul(mass,self.denominator())?;
+        let bounds=lower.into_iter().zip(upper).map(|(l,h)|
+            EnergyInterval::new(l.saturating_sub(radius),h.saturating_add(radius).min(cap)))
+            .collect::<Result<Vec<_>,_>>()?;
+        Ok((bounds,spectral_mul(self.denominator(),source_den)?))
+    }
+}
+#[cfg(test)]
+mod material_certificate_tests{
+    use super::*;
+    #[test]fn finite_reference_residual_binds_unseen_entries(){
+        let a=SpectralMaterial::compile(vec![20,40],vec![],vec![],100).unwrap();
+        let b=SpectralMaterial::compile(vec![60,80],vec![],vec![],100).unwrap();
+        let fit=fit_material_pair(&a,&b,&[MaterialFitSample{output:0,input:0,value:30}],100).unwrap();
+        assert_eq!(fit.training_squared_error,0);
+        let reference=[30,2,5,55].map(EnergyInterval::exact);
+        assert!(CertifiedMaterialMixture::certify(fit.decode(&a,&b).unwrap(),&reference,3).is_err());
+        assert!(CertifiedMaterialMixture::certify(fit.decode(&a,&b).unwrap(),&reference[..3],4).is_err());
+        let bad=[100,2,5,55].map(EnergyInterval::exact);
+        assert!(CertifiedMaterialMixture::certify(fit.decode(&a,&b).unwrap(),&bad,4).is_err());
+        let cert=CertifiedMaterialMixture::certify(fit.decode(&a,&b).unwrap(),&reference,4).unwrap();
+        assert_eq!(cert.checked_entries(),4);
+        assert_eq!(cert.column_residual_numerators(),&[500,700]);
+        let src=[EnergyInterval::new(3,4).unwrap(),EnergyInterval::new(5,6).unwrap()];
+        let rows=cert.pull_detector_bounds(&[1,2]).unwrap();
+        for (row,exact) in rows.into_iter().zip([4000,11200]){
+            assert!(row.low<=exact&&exact<=row.high);
+        }
+        let (obs,den)=cert.observe_detector_bounds(&[1,2],1,&src,1).unwrap();
+        assert_eq!(den,10000);
+        for x in 3..=4{for y in 5..=6{
+            let actual=(40*x+112*y)*100;
+            assert!(obs.low<=actual&&actual<=obs.high);
+        }}
+        let (outputs,den)=cert.apply_bounds(&src,1).unwrap();assert_eq!(den,10000);
+        for x in 3..=4{for y in 5..=6{
+            for (bound,actual) in outputs.iter().zip([(30*x+2*y)*100,(5*x+55*y)*100]){
+                assert!(bound.low<=actual&&actual<=bound.high);
+            }
+        }}
+    }
+}
+
 /// Integer complex rectangle; coordinates share one declared amplitude unit.
 /// Sum rectangles before squaring within each coherent mode.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]

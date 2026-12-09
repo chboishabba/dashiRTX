@@ -859,3 +859,29 @@ retention, not general cross-geometry or receiver-region coarsening.
 The support cap charges new chart attempts and separately bounds dirty
 row replay; retained rows and moment summaries have separate counters.
 Native tests remain unexecuted.
+
+
+### Complete finite material residual certificate
+
+The existing operator_chart already owns passive diagonal + low-rank +
+signed-correction material operators, convex material mixtures, exact
+finite-grid fitting and reverse detector transport. The previous fit
+receipt reported training error only. CertifiedMaterialMixture now
+binds the decoded operator to a complete row-major finite reference
+enclosure on the same original spectral bins and numerator units.
+It charges n*n entry acquisition, checks complete coverage and upper
+column passivity, and records a column L1 residual bound including
+unseen/off-diagonal response entries. For every nonnegative detector,
+the pulled-row defect is at most max(detector)*column residual.
+A full spectral output enclosure also uses the same low-rank apply
+plus a common L1 residual cap, with explicit source denominator.
+Both outputs use the existing EnergyInterval and terminal admission
+convention. Written tests exercise zero training loss with nonzero
+held-out residual, coverage and nonpassivity refusals, exact reference
+detector and output inclusion for a source interval.
+
+Scope: the supplied full reference box is an input, not a generated
+physical calibration. No continuous wavelength/angular generalization,
+automatic material acquisition, Fresnel, polarization or multiple
+scattering claim. Full reference acquisition is dense and explicitly
+charged; runtime replay is factorized. Native tests not executed.
