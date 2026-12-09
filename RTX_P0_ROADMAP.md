@@ -916,3 +916,12 @@ transport, not a geometric refraction search, no evanescent coupling,
 absorption, rough surface, or multiple-scattering claim. Written
 normal-incidence, Brewster-angle, TIR-phase and refusal regressions.
 Prior art PBRT 4e and Mitsuba 3 polarization; native unexecuted.
+
+
+Independent local Q40 interface model blob
+f9cc21081bca7611b4475366bf9fdfcc5eed26ec matches the executed
+Git blob. 2,000 refractive-index/cosine fixtures: 1,280 propagating,
+717 TIR, three critical refusals, 19,970 scalar enclosures compared
+with 75-digit Decimal evaluation and one wide critical-box refusal.
+This is independent interval-model evidence, not native or
+experimentally calibrated electromagnetic transport.
