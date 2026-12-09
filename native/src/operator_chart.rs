@@ -239,13 +239,18 @@ pub struct SpectralObserver {
 impl SpectralObserver {
     pub fn compile(detectors:Vec<Vec<u128>>,denominator:u128,chain:&[&SpectralMaterial])
       ->Result<Self,&'static str>{
+        let stages:Vec<_>=chain.iter().map(|m|SpectralStage::Material(*m)).collect();
+        Self::compile_stages(detectors,denominator,&stages)
+    }
+    pub fn compile_stages(detectors:Vec<Vec<u128>>,denominator:u128,chain:&[SpectralStage<'_>])
+      ->Result<Self,&'static str>{
         let n=detectors.first().ok_or("empty detector family")?.len();
         if n==0||n>4096||detectors.len()>4096||denominator==0||
             detectors.iter().any(|r|r.len()!=n){return Err("spectral observer domain")}
         let mut rows=detectors;let mut den=denominator;
-        for material in chain.iter().rev(){
-            den=spectral_mul(den,material.denominator())?;
-            rows=rows.iter().map(|r|material.pull_detector(r)).collect::<Result<Vec<_>,_>>()?;
+        for stage in chain.iter().rev(){
+            den=spectral_mul(den,stage.denominator())?;
+            rows=rows.iter().map(|r|stage.pull(r)).collect::<Result<Vec<_>,_>>()?;
         }
         Ok(Self{rows,denominator:den,bins:n})
     }
@@ -401,5 +406,108 @@ mod mixed_observation_tests{
         assert_eq!(mix.denominator(),40);assert_eq!(y,vec![104,108]);
         assert_eq!(p.iter().zip(x).map(|(a,b)|*a*b).sum::<u128>(),y.iter().zip(w).map(|(a,b)|*a*b).sum());
         assert!(MaterialMixture::compile(vec![(&a,1),(&b,3)],3).is_err());
+    }
+}
+
+
+/// Both exact material and decoded convex response reuse the same chain.
+pub enum SpectralStage<'a>{
+    Material(&'a SpectralMaterial),
+    Mixture(&'a MaterialMixture<'a>),
+}
+impl SpectralStage<'_>{
+    fn denominator(&self)->u128{match self{
+        Self::Material(m)=>m.denominator(),Self::Mixture(m)=>m.denominator()
+    }}
+    fn pull(&self,w:&[u128])->Result<Vec<u128>,&'static str>{match self{
+        Self::Material(m)=>m.pull_detector(w),Self::Mixture(m)=>m.pull_detector(w)
+    }}
+}
+
+impl SpectralMaterial {
+    /// Original response entry, not an estimate from rendered RGB.
+    pub fn entry(&self,i:usize,j:usize)->Result<u128,&'static str>{
+        let n=self.diagonal.len();if i>=n||j>=n{return Err("material entry index")}
+        let mut v=if i==j{self.diagonal[j]}else{0};
+        for f in &self.factors{v=spectral_add(v,spectral_mul(f.emission[i],f.excitation[j])?)?;}
+        if let Some(c)=self.corrections.iter().find(|c|c.output==i&&c.input==j){
+            if c.delta<0{v=v.checked_sub(c.delta.unsigned_abs()).ok_or("material entry underflow")?;}
+            else{v=spectral_add(v,c.delta as u128)?;}
+        }
+        Ok(v)
+    }
+}
+
+/// Measured or procedural reference numerator in the anchors' common
+/// material denominator. Training sample selection is external.
+#[derive(Clone,Copy)]
+pub struct MaterialFitSample {pub output:usize,pub input:usize,pub value:u128}
+#[derive(Clone,Copy,Debug)]
+pub struct MaterialFit {
+    pub second_weight:u128,pub weight_denominator:u128,
+    /// Sum of squared residual numerators at the training samples, with
+    /// per-sample denominator anchors.denominator*weight_denominator.
+    /// This is not a uniform held-out error certificate.
+    pub training_squared_error:u128,pub samples:usize,
+}
+/// Solve a one-dimensional constrained least-squares decoder exactly on
+/// the declared finite weight grid. Equal response anchors select weight
+/// zero. Ties choose the lower weight. No arbitrary latent averaging.
+/// O(samples*(rank+sparse correction scan)) acquisition; charge this before
+/// amortizing a decoded material over scene instances.
+pub fn fit_material_pair(a:&SpectralMaterial,b:&SpectralMaterial,
+    samples:&[MaterialFitSample],weight_den:u128)->Result<MaterialFit,&'static str>{
+    if samples.is_empty()||samples.len()>1_000_000||weight_den==0||
+        a.denominator!=b.denominator||a.diagonal.len()!=b.diagonal.len(){
+        return Err("material fit domain")
+    }
+    let wd=i128::try_from(weight_den).map_err(|_|"fit weight range")?;
+    spectral_mul(a.denominator,weight_den)?;
+    let signed=|x:u128|i128::try_from(x).map_err(|_|"fit numerator range");
+    let mul=|x:i128,y:i128|x.checked_mul(y).ok_or("fit product overflow");
+    let add=|x:i128,y:i128|x.checked_add(y).ok_or("fit sum overflow");
+    let sub=|x:i128,y:i128|x.checked_sub(y).ok_or("fit difference overflow");
+    let mut dot=0i128;let mut norm=0i128;let mut rows=Vec::with_capacity(samples.len());
+    for s in samples{
+        if s.value>a.denominator{return Err("fit target energy range")}
+        let av=signed(a.entry(s.output,s.input)?)?;
+        let bv=signed(b.entry(s.output,s.input)?)?;
+        let d=sub(bv,av)?;let y=sub(signed(s.value)?,av)?;
+        dot=add(dot,mul(d,y)?)?;norm=add(norm,mul(d,d)?)?;
+        rows.push((d,y));
+    }
+    let t=if norm==0||dot<=0{0}else if dot>=norm{wd}else{
+        let scaled=mul(dot,wd)?;let q=scaled/norm;let r=scaled%norm;
+        q+i128::from(r>norm-r)
+    };
+    let mut loss=0u128;
+    for (d,y) in rows{
+        let e=sub(mul(t,d)?,mul(wd,y)?)?.unsigned_abs();
+        loss=spectral_add(loss,spectral_mul(e,e)?)?;
+    }
+    Ok(MaterialFit{second_weight:t as u128,weight_denominator:weight_den,
+        training_squared_error:loss,samples:samples.len()})
+}
+impl MaterialFit {
+    pub fn decode<'a>(&self,a:&'a SpectralMaterial,b:&'a SpectralMaterial)
+        ->Result<MaterialMixture<'a>,&'static str>{
+        let first=self.weight_denominator.checked_sub(self.second_weight).ok_or("fit weight range")?;
+        MaterialMixture::compile(vec![(a,first),(b,self.second_weight)],self.weight_denominator)
+    }
+}
+#[cfg(test)]
+mod fitted_material_tests{
+    use super::*;
+    #[test]fn trained_weight_replays_unseen_entry_and_detector(){
+        let a=SpectralMaterial::compile(vec![20,40,60],vec![],vec![],100).unwrap();
+        let b=SpectralMaterial::compile(vec![60,80,20],vec![],vec![],100).unwrap();
+        let fit=fit_material_pair(&a,&b,&[MaterialFitSample{output:0,input:0,value:30}],100).unwrap();
+        assert_eq!(fit.second_weight,25);assert_eq!(fit.training_squared_error,0);
+        let mix=fit.decode(&a,&b).unwrap();
+        assert_eq!(mix.apply(&[1,1,1]).unwrap(),vec![3000,5000,5000]);
+        let o=SpectralObserver::compile_stages(vec![vec![1,2,3]],1,&[SpectralStage::Mixture(&mix)]).unwrap();
+        assert_eq!(o.observe(&[1,1,1]).unwrap(),vec![28000]);assert_eq!(o.denominator(),10000);
+        let tie=fit_material_pair(&a,&b,&[MaterialFitSample{output:0,input:0,value:25}],4).unwrap();
+        assert_eq!(tie.second_weight,0);
     }
 }
