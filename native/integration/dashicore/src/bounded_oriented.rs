@@ -331,3 +331,218 @@ mod tests{
         assert!(OrientedInterface::new(&horizontal,[0,0,1],one(),glass).is_err());
     }
 }
+
+
+/// General separated oriented diffuse scene. All distinct patch pairs
+/// are present; same planar patch has exactly zero self transfer.
+/// The declared blocker list defines visibility (not automatic first-hit
+/// discovery). Admission uses a certified COMBINED row bound, never the
+/// sum-of-hemispheres shortcut. Fields are pointwise density enclosures.
+#[derive(Clone,Copy,Debug)]
+pub struct OrientedSurface {pub patch:OrientedPatch,pub emission:I,pub reflectance:I}
+#[derive(Clone,Copy,Debug)]
+struct FieldNode {surface:usize, domain:Domain, parent:Option<usize>,
+    children:Option<[usize;2]>, field:I}
+#[derive(Clone,Copy,Debug)]
+struct SceneTerm {mass:I, hull:I, contribution:I}
+#[derive(Clone,Debug)]
+struct SceneCut {terms:BTreeMap<usize,SceneTerm>, total:I,best:I}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct OrientedSceneWork {pub acquired:usize,pub refreshed:usize,
+    pub opened:usize,pub blocker_tests:usize}
+pub struct OrientedSceneResident {
+    surfaces:Vec<OrientedSurface>, regions:BTreeMap<(usize,usize),OrientedRegion>,
+    root_mass:BTreeMap<(usize,usize),I>, nodes:Vec<FieldNode>,
+    roots:Vec<usize>, cuts:BTreeMap<usize,SceneCut>, q:I,
+    generation:u64, node_limit:usize, term_limit:usize,
+}
+fn field_hull(a:I,b:I)->R<I>{
+    let [l,h]=a.endpoints();let [m,n]=b.endpoints();I::new(l.min(m),h.max(n))
+}
+fn endpoint_replace(total:I,old:I,new:I)->R<I>{
+    let [l,h]=total.endpoints();let [a,b]=old.endpoints();
+    let [c,d]=new.endpoints();
+    I::new(l.checked_sub(a).and_then(|v|v.checked_add(c)).ok_or("scene lower replacement")?,
+        h.checked_sub(b).and_then(|v|v.checked_add(d)).ok_or("scene upper replacement")?)
+}
+impl OrientedSceneResident {
+    fn prior(surfaces:&[OrientedSurface],mass:&BTreeMap<(usize,usize),I>)->R<(I,I)>{
+        let mut q=0;let mut e=0;
+        for (i,s) in surfaces.iter().enumerate(){
+            if s.emission.endpoints()[0]<0||s.reflectance.endpoints()[0]<0||
+                s.reflectance.endpoints()[1]>SCALE{return Err("scene material")}
+            let mut row=zero();
+            for j in 0..surfaces.len(){if i!=j{
+                row=row.add(*mass.get(&(i,j)).ok_or("scene missing interaction")?)?;
+            }}
+            q=q.max(row.mul(s.reflectance)?.endpoints()[1]);
+            e=e.max(s.emission.endpoints()[1]);
+        }
+        if q>=SCALE{return Err("scene combined row contraction not certified")}
+        let cap=I::exact(e).quotient(I::exact(SCALE-q))?.endpoints()[1];
+        Ok((I::new(0,q)?,I::new(0,cap)?))
+    }
+    pub fn new(surfaces:Vec<OrientedSurface>,blockers:Vec<Surface>,
+        pair_cells:usize,node_limit:usize,term_limit:usize)->R<Self>{
+        if surfaces.is_empty()||surfaces.len()>64||node_limit<surfaces.len()||
+            node_limit>4096||term_limit<surfaces.len()-1||term_limit>262144||
+            pair_cells==0||pair_cells>4095||blockers.len()>4096||
+            blockers.iter().any(|&b|!valid_blocker(b)){return Err("scene limits")}
+        let mut regions=BTreeMap::new();let mut root_mass=BTreeMap::new();
+        for i in 0..surfaces.len(){for j in 0..surfaces.len(){if i!=j{
+            let r=OrientedRegion::new(surfaces[i].patch,surfaces[j].patch,blockers.clone())?;
+            let a=r.acquire(full_domain(),0,pair_cells)?;
+            root_mass.insert((i,j),a.mass);regions.insert((i,j),r);
+        }}}
+        let (q,cap)=Self::prior(&surfaces,&root_mass)?;
+        let nodes=surfaces.iter().enumerate().map(|(surface,s)|Ok(FieldNode{
+            surface,domain:full_domain(),parent:None,children:None,
+            field:I::new(s.emission.endpoints()[0],cap.endpoints()[1])?
+        })).collect::<R<Vec<_>>>()?;
+        let roots=(0..surfaces.len()).collect();
+        Ok(Self{surfaces,regions,root_mass,nodes,roots,cuts:BTreeMap::new(),
+            q,generation:0,node_limit,term_limit})
+    }
+    pub fn roots(&self)->&[usize]{&self.roots}
+    pub fn generation(&self)->u64{self.generation}
+    pub fn contraction(&self)->I{self.q}
+    pub fn field(&self,node:usize)->R<I>{Ok(self.nodes.get(node).ok_or("scene node")?.field)}
+    pub fn domain(&self,node:usize)->R<Domain>{Ok(self.nodes.get(node).ok_or("scene node")?.domain)}
+    pub fn retained_terms(&self)->usize{self.cuts.values().map(|c|c.terms.len()).sum()}
+    fn term(&self,receiver:usize,source:usize,w:&mut OrientedSceneWork)->R<SceneTerm>{
+        let r=self.nodes[receiver];let s=self.nodes[source];
+        let key=(r.surface,s.surface);
+        let region=self.regions.get(&key).ok_or("scene missing pair")?;
+        let mass=if r.parent.is_none()&&s.parent.is_none(){
+            *self.root_mass.get(&key).ok_or("scene missing root mass")?
+        }else{
+            let mut work=OrientedWork::default();
+            let m=region.cell(region.receiver.points(r.domain)?,s.domain,&mut work)?;
+            w.blocker_tests+=work.blocker_tests;m
+        };
+        w.acquired+=1;
+        Ok(SceneTerm{mass,hull:s.field,contribution:mass.mul(s.field)?})
+    }
+    fn publish_field(&mut self,mut id:usize,field:I)->R<()>{
+        // Prepare ancestor hulls before publication; every sibling
+        // enclosure stays unchanged.
+        let mut pending=vec![(id,field)];let mut current=field;
+        while let Some(p)=self.nodes[id].parent{
+            let [a,b]=self.nodes[p].children.ok_or("scene parent topology")?;
+            let sibling=if a==id{b}else{a};
+            current=field_hull(current,self.nodes[sibling].field)?;
+            pending.push((p,current));id=p;
+        }
+        for (i,x) in pending{self.nodes[i].field=x;}
+        Ok(())
+    }
+    /// A complete two-child cover inherits the same physical field.
+    /// Source cuts referencing the parent remain valid and can open it.
+    pub fn refine(&mut self,id:usize)->R<[usize;2]>{
+        let p=*self.nodes.get(id).ok_or("scene node")?;
+        if p.children.is_some()||self.nodes.len()+2>self.node_limit{return Err("scene split limit")}
+        let [a,b]=split(p.domain)?.ok_or("scene indivisible domain")?;
+        let children=[self.nodes.len(),self.nodes.len()+1];
+        for domain in [a,b]{self.nodes.push(FieldNode{
+            surface:p.surface,domain,parent:Some(id),children:None,field:p.field});}
+        self.nodes[id].children=Some(children);
+        self.cuts.remove(&id);Ok(children)
+    }
+    /// Resume the receiver's complete forest cut. Budget counts newly
+    /// acquired terms (including root terms on a cold row); refreshes
+    /// scan retained hulls but do not reacquire physical geometry.
+    pub fn tighten(&mut self,id:usize,budget:usize,tolerance:i128)->R<(I,OrientedSceneWork)>{
+        let r=*self.nodes.get(id).ok_or("scene node")?;
+        if r.children.is_some()||tolerance<0||budget>8191{return Err("scene receiver or budget")}
+        let mut w=OrientedSceneWork::default();
+        let other=self.retained_terms()-self.cuts.get(&id).map_or(0,|c|c.terms.len());
+        let mut cut=if let Some(c)=self.cuts.get(&id){c.clone()}else{
+            let needed=self.roots.len()-1;
+            if budget<needed||other+needed>self.term_limit{return Err("scene complete roots budget")}
+            let mut terms=BTreeMap::new();let mut total=zero();
+            for &j in &self.roots{if self.nodes[j].surface!=r.surface{
+                let t=self.term(id,j,&mut w)?;total=total.add(t.contribution)?;terms.insert(j,t);
+            }}
+            SceneCut{terms,total,best:total}
+        };
+        for (&j,t) in cut.terms.iter_mut(){
+            let h=self.nodes[j].field;
+            if h!=t.hull{
+                let next=t.mass.mul(h)?;
+                cut.total=endpoint_replace(cut.total,t.contribution,next)?;
+                t.hull=h;t.contribution=next;w.refreshed+=1;
+            }
+        }
+        cut.best=meet(cut.best,cut.total)?;
+        let material=self.surfaces[r.surface];
+        let mut bound=meet(r.field,material.emission.add(material.reflectance.mul(cut.best)?)?)?;
+        while width(bound)>tolerance&&w.acquired+2<=budget&&other+cut.terms.len()<self.term_limit{
+            let choice=cut.terms.iter().filter(|(j,_)|self.nodes[**j].children.is_some())
+                .max_by_key(|(_,t)|width(t.contribution)).map(|(&j,t)|(j,*t));
+            let Some((j,t))=choice else{break};
+            let [a,b]=self.nodes[j].children.ok_or("scene source topology")?;
+            let l=self.term(id,a,&mut w)?;let h=self.term(id,b,&mut w)?;
+            cut.total=endpoint_replace(cut.total,t.contribution,l.contribution.add(h.contribution)?)?;
+            cut.terms.remove(&j);cut.terms.insert(a,l);cut.terms.insert(b,h);
+            cut.best=meet(cut.best,cut.total)?;w.opened+=1;
+            bound=meet(bound,material.emission.add(material.reflectance.mul(cut.best)?)?)?;
+        }
+        self.publish_field(id,bound)?;
+        self.cuts.insert(id,cut);Ok((bound,w))
+    }
+    /// Observe a normalized exact chart point. Boundary points take
+    /// the hull over all containing leaves, not an arbitrary side.
+    pub fn observe(&self,surface:usize,point:Domain)->R<I>{
+        if !valid_domain(point)||point.iter().any(|&x|width(x)!=0){return Err("scene point")}
+        let root=*self.roots.get(surface).ok_or("scene surface")?;
+        let mut stack=vec![root];let mut result:Option<I>=None;
+        while let Some(i)=stack.pop(){
+            let n=self.nodes[i];
+            if !(0..2).all(|a|{let [l,h]=n.domain[a].endpoints();let x=point[a].endpoints()[0];l<=x&&x<=h}){continue}
+            if let Some([a,b])=n.children{stack.push(a);stack.push(b);}
+            else{result=Some(match result{None=>n.field,Some(x)=>field_hull(x,n.field)?});}
+        }
+        result.ok_or("scene missing point")
+    }
+    /// Material edits change the physical witness. Re-certify the
+    /// combined row contraction and reset all fields to a valid prior.
+    /// Preserve the source trees and root geometry; no stale best meets.
+    pub fn edit_material(&mut self,surface:usize,emission:I,reflectance:I)->R<()>{
+        let mut materials=self.surfaces.clone();
+        let s=materials.get_mut(surface).ok_or("scene surface")?;
+        s.emission=emission;s.reflectance=reflectance;
+        let (q,cap)=Self::prior(&materials,&self.root_mass)?;
+        let generation=self.generation.checked_add(1).ok_or("scene generation")?;
+        let fields=self.nodes.iter().map(|n|I::new(materials[n.surface].emission.endpoints()[0],
+            cap.endpoints()[1])).collect::<R<Vec<_>>>()?;
+        for (n,f) in self.nodes.iter_mut().zip(fields){n.field=f;}
+        self.surfaces=materials;self.q=q;self.generation=generation;self.cuts.clear();Ok(())
+    }
+}
+#[cfg(test)]
+mod scene_tests{
+    use super::*;
+    #[test]fn three_surface_complete_cut_continues(){
+        let patches=[
+            OrientedPatch::new([0,0,0],[4,0,0],[0,4,0]).unwrap(),
+            OrientedPatch::new([10,0,2],[0,0,4],[0,4,0]).unwrap(),
+            OrientedPatch::new([0,4,10],[4,0,0],[0,-4,0]).unwrap()];
+        let rho=I::ratio(1,4).unwrap();
+        let surfaces=patches.into_iter().map(|patch|OrientedSurface{
+            patch,emission:one(),reflectance:rho}).collect();
+        let mut scene=OrientedSceneResident::new(surfaces,vec![],7,128,128).unwrap();
+        assert!(scene.contraction().endpoints()[1]<SCALE);
+        assert!(scene.tighten(0,1,0).is_err());
+        let (first,w)=scene.tighten(0,2,0).unwrap();assert_eq!(w.acquired,2);
+        let kids=scene.refine(1).unwrap();
+        assert_eq!(scene.field(kids[0]).unwrap(),scene.field(1).unwrap());
+        let (second,w)=scene.tighten(0,2,0).unwrap();
+        assert!(w.acquired<=2);assert!(first.endpoints()[0]<=second.endpoints()[0]);
+        assert!(second.endpoints()[1]<=first.endpoints()[1]);
+        let (_,w)=scene.tighten(0,0,0).unwrap();assert_eq!(w.acquired,0);
+        let old=scene.generation();
+        scene.edit_material(1,zero(),rho).unwrap();assert_eq!(scene.generation(),old+1);
+        assert_eq!(scene.retained_terms(),0);
+        assert!(scene.observe(1,[I::ratio(1,2).unwrap();2]).is_ok());
+    }
+}
