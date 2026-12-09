@@ -198,3 +198,103 @@ mod spectral_material_tests{
         assert!(SpectralMaterial::compile(vec![0,0],vec![],vec![c,c],10).is_err());
     }
 }
+
+
+impl SpectralMaterial {
+    /// Transpose of the same admitted energy-bin map, in its original
+    /// numerator units. Detector sensitivity is nonnegative. Never
+    /// apply display transfer, clipping or quantization inside this map.
+    pub fn pull_detector(&self,detector:&[u128])->Result<Vec<u128>,&'static str>{
+        let n=self.diagonal.len();
+        if detector.len()!=n{return Err("spectral detector extent")}
+        let mut out=self.diagonal.iter().zip(detector).map(|(&a,&b)|spectral_mul(a,b))
+            .collect::<Result<Vec<_>,_>>()?;
+        for f in &self.factors{
+            let mut value=0u128;
+            for (&a,&b) in f.emission.iter().zip(detector){
+                value=spectral_add(value,spectral_mul(a,b)?)?;
+            }
+            for (v,&a) in out.iter_mut().zip(&f.excitation){
+                *v=spectral_add(*v,spectral_mul(a,value)?)?;
+            }
+        }
+        for c in self.corrections.iter().filter(|c|c.delta<0){
+            let d=spectral_mul(c.delta.unsigned_abs(),detector[c.output])?;
+            out[c.input]=out[c.input].checked_sub(d).ok_or("spectral detector underflow")?;
+        }
+        for c in self.corrections.iter().filter(|c|c.delta>=0){
+            out[c.input]=spectral_add(out[c.input],spectral_mul(c.delta as u128,detector[c.output])?)?;
+        }
+        Ok(out)
+    }
+}
+
+/// A frozen finite family of nonnegative, linear detector responses.
+/// Pull through material operators in REVERSE physical order. The caller
+/// supplies the bin measure, calibration, material chain and detector.
+/// This is not a claim that RGB alone suffices for future relighting.
+pub struct SpectralObserver {
+    rows:Vec<Vec<u128>>, denominator:u128, bins:usize
+}
+impl SpectralObserver {
+    pub fn compile(detectors:Vec<Vec<u128>>,denominator:u128,chain:&[&SpectralMaterial])
+      ->Result<Self,&'static str>{
+        let n=detectors.first().ok_or("empty detector family")?.len();
+        if n==0||n>4096||detectors.len()>4096||denominator==0||
+            detectors.iter().any(|r|r.len()!=n){return Err("spectral observer domain")}
+        let mut rows=detectors;let mut den=denominator;
+        for material in chain.iter().rev(){
+            den=spectral_mul(den,material.denominator())?;
+            rows=rows.iter().map(|r|material.pull_detector(r)).collect::<Result<Vec<_>,_>>()?;
+        }
+        Ok(Self{rows,denominator:den,bins:n})
+    }
+    pub fn denominator(&self)->u128{self.denominator}
+    pub fn rows(&self)->&[Vec<u128>]{&self.rows}
+    /// Exact output numerators. No intermediate spectrum is materialized.
+    pub fn observe(&self,source:&[u128])->Result<Vec<u128>,&'static str>{
+        if source.len()!=self.bins{return Err("spectral source extent")}
+        self.rows.iter().map(|r|r.iter().zip(source).try_fold(0u128,|s,(&a,&b)|
+            spectral_add(s,spectral_mul(a,b)?))).collect()
+    }
+    /// Endpoint-only uniform floor quantizer after clipping to [0,1].
+    /// For a different display transfer pull back its actual thresholds.
+    /// Returns None if the same-channel interval crosses a code boundary.
+    pub fn admitted_codes(&self,lo:&[u128],hi:&[u128],levels:u32)
+        ->Result<Option<Vec<u32>>,&'static str>{
+        if levels<2||lo.len()!=self.rows.len()||hi.len()!=lo.len(){
+            return Err("observer code domain")
+        }
+        let q=|x:u128|->Result<u32,&'static str>{
+            let y=x.min(self.denominator);
+            Ok((spectral_mul(y,(levels-1) as u128)?/self.denominator) as u32)
+        };
+        let mut out=Vec::new();
+        for (&l,&h) in lo.iter().zip(hi){
+            if l>h{return Err("observer interval order")}
+            let a=q(l)?;if a!=q(h)?{return Ok(None)}out.push(a);
+        }
+        Ok(Some(out))
+    }
+}
+#[cfg(test)]
+mod spectral_observer_tests{
+    use super::*;
+    #[test]fn exact_reverse_chain_and_code_admission(){
+        let a=SpectralMaterial::compile(vec![2,3,4],vec![
+            SpectralFactor{emission:vec![1,2,0],excitation:vec![1,0,2]}],
+            vec![SpectralCorrection{output:1,input:0,delta:-1}],10).unwrap();
+        let b=SpectralMaterial::compile(vec![3,4,5],vec![
+            SpectralFactor{emission:vec![0,1,2],excitation:vec![2,1,0]}],vec![],10).unwrap();
+        let x=[7,11,13];let y=b.apply(&a.apply(&x).unwrap()).unwrap();
+        let w=vec![vec![3,1,2],vec![0,2,1]];
+        let o=SpectralObserver::compile(w.clone(),10,&[&a,&b]).unwrap();
+        assert_eq!(o.denominator(),1000);
+        let expected:Vec<u128>=w.iter().map(|r|r.iter().zip(&y).map(|(&a,&b)|a*b).sum()).collect();
+        assert_eq!(o.observe(&x).unwrap(),expected);
+        assert_eq!(o.admitted_codes(&[100,200],&[101,201],256).unwrap(),Some(vec![25,51]));
+        assert_eq!(o.admitted_codes(&[100,200],&[104,201],256).unwrap(),None);
+        assert!(o.admitted_codes(&[101,200],&[100,201],256).is_err());
+        assert!(SpectralObserver::compile(vec![vec![1,2]],1,&[&a]).is_err());
+    }
+}
