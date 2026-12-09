@@ -1399,3 +1399,27 @@ coordinate difference and new prior inclusions. Python integers
 are unbounded; exact finite reference matrices, not native i128,
 GPU or continuum qualification. Formal specialist 67ca871b contains
 the retained entry and same-witness cover algebra. No CI used.
+
+
+### Persistent source hierarchy and bounded complete interaction cuts
+
+SurfaceSectionResident retains the binary source tree with stable
+node IDs, leaf-index incidence and internal hulls of pointwise fields.
+Hull is not a sum or average. Every field publication refreshes the
+tree; local tightening/split updates ancestor hulls. Hitscan uses
+tree point lookup, including both sides of shared boundaries.
+hierarchical_row starts from the whole opposite surface, with a
+sound Region kernel bound times the hull of its complete source
+field. A source-node split replaces its exact contribution endpoints
+by the sum of two child contributions; meet each complete total.
+No omitted subtree is dropped. Kernel mass <=1 is a safe extra
+analytic constraint. Explicit node budget <=8191; counters include
+all attempted successful node acquisitions/cache hits and internal
+opens. refine_virtual computes only the two selected receiver rows
+using bounded complete source cuts. Actual CIE consumer first probes
+one source node, doubles the node budget on unresolved observations,
+and uses bounded virtual splits. Legacy full-leaf probes/splits
+remain reference paths. Source tree lookup is proportional to visited
+tree nodes, but leaf Vec insertion and full physical revision hull
+refresh are still linear; geometry cache invalidation scans retained
+pairs. No general sublinear guarantee. Native tests source-written.

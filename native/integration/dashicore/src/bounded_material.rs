@@ -535,8 +535,68 @@ pub struct SurfaceSectionWork{
     pub cold_factors:usize,pub bordered_factors:usize,pub retained_coefficients:usize,
     pub border_refusals:usize,pub local_splits:usize,pub local_terms:usize,
     pub majorant_fallbacks:usize,pub residual_rows:usize,pub residual_radius:i128,
+    pub hierarchy_nodes:usize,pub hierarchy_splits:usize,pub hierarchy_open:usize,
 }
 type SectionPair=(usize,Rect,Rect);
+/// Persistent geometric source tree. Internal bounds are hulls of
+/// descendant pointwise fields, NOT sums or averaged radiance.
+#[derive(Clone,Copy)]
+struct SurfaceNode{
+    rect:Rect,bound:I,parent:Option<usize>,children:Option<[usize;2]>,
+    leaf_index:Option<usize>,hint:Option<usize>,
+}
+#[derive(Clone)]
+struct SurfaceTree{nodes:Vec<SurfaceNode>,leaves:Vec<usize>}
+fn hull_density(a:I,b:I)->I{
+    let [l,h]=a.endpoints();let [m,n]=b.endpoints();
+    I::new(l.min(m),h.max(n)).expect("ordered hull")
+}
+impl SurfaceTree{
+    fn new(a:Rect,b:Rect)->Self{
+        let leaf=|rect:Rect,i|SurfaceNode{rect,bound:zero(),parent:None,children:None,
+            leaf_index:Some(i),hint:rect.split().map(|_|i)};
+        Self{nodes:vec![leaf(a,0),leaf(b,1)],leaves:vec![0,1]}
+    }
+    fn pull(&mut self,id:usize){
+        if let Some([a,b])=self.nodes[id].children{
+            self.nodes[id].bound=hull_density(self.nodes[a].bound,self.nodes[b].bound);
+            self.nodes[id].hint=self.nodes[a].hint.or(self.nodes[b].hint);
+        }
+    }
+    fn refresh(&mut self,fields:&[I]){
+        debug_assert_eq!(self.leaves.len(),fields.len());
+        for (&id,&field) in self.leaves.iter().zip(fields){self.nodes[id].bound=field;}
+        for id in (0..self.nodes.len()).rev(){self.pull(id);}
+    }
+    fn upward(&mut self,mut id:usize){
+        while let Some(p)=self.nodes[id].parent{self.pull(p);id=p;}
+    }
+    fn set_leaf(&mut self,index:usize,bound:I){
+        let id=self.leaves[index];self.nodes[id].bound=bound;self.upward(id);
+    }
+    fn split(&mut self,index:usize,rects:[Rect;2],bounds:[I;2]){
+        let p=self.leaves[index];let first=self.nodes.len();
+        for i in 0..2{let id=first+i;let rect=rects[i];
+            self.nodes.push(SurfaceNode{rect,bound:bounds[i],parent:Some(p),children:None,
+                leaf_index:Some(index+i),hint:rect.split().map(|_|id)});
+        }
+        self.nodes[p].children=Some([first,first+1]);self.nodes[p].leaf_index=None;
+        self.leaves[index]=first;self.leaves.insert(index+1,first+1);
+        for (i,&id) in self.leaves.iter().enumerate().skip(index+2){self.nodes[id].leaf_index=Some(i);}
+        self.pull(p);self.upward(p);
+    }
+    fn leaves_at(&self,plane:usize,point:[i64;2])->Vec<usize>{
+        if plane>1{return vec![]}
+        let mut todo=vec![plane];let mut out=vec![];
+        while let Some(id)=todo.pop(){
+            let node=self.nodes[id];
+            if !(0..2).all(|k|node.rect.lo[k]<=point[k]&&point[k]<=node.rect.hi[k]){continue}
+            if let Some(i)=node.leaf_index{out.push(i)}
+            else if let Some([a,b])=node.children{todo.push(b);todo.push(a);}
+        }
+        out
+    }
+}
 /// Two facing planar diffuse surfaces, no same-plane transfer. Geometry
 /// is restricted to the original Region producer. A leaf cover is
 /// created by exact rectangle splitting; interiors are disjoint.
@@ -546,7 +606,7 @@ type SectionPair=(usize,Rect,Rect);
 pub struct SurfaceSectionResident{
     sections:Vec<SurfaceSection>,field:Vec<I>,gap:i64,blockers:Vec<Blocker>,
     geometry:BTreeMap<SectionPair,I>,generation:u64,cache_limit:usize,
-    tolerance:i128,max_cells:usize,factor:Option<PositiveFactor>,
+    tolerance:i128,max_cells:usize,factor:Option<PositiveFactor>,tree:SurfaceTree,
 }
 fn meet_density(a:I,b:I)->R<I>{
     let [l,h]=a.endpoints();let [m,n]=b.endpoints();
@@ -603,12 +663,13 @@ impl SurfaceSectionResident{
         Region::new(a.rect,b.rect,gap,blockers.clone())?;
         Region::new(b.rect,a.rect,gap,vec![])?;
         let mut s=Self{sections:vec![a,b],field:vec![],gap,blockers,
-            geometry:BTreeMap::new(),generation:0,cache_limit,tolerance,max_cells,factor:None};
+            geometry:BTreeMap::new(),generation:0,cache_limit,tolerance,max_cells,factor:None,
+            tree:SurfaceTree::new(a.rect,b.rect)};
         match s.solve_cut(&s.sections.clone(),None){
-            Ok((field,w,factor))=>{s.field=field;s.factor=Some(factor);Ok((s,w))},
+            Ok((field,w,factor))=>{s.tree.refresh(&field);s.field=field;s.factor=Some(factor);Ok((s,w))},
             Err(_)=>{
                 let (_,field)=surface_majorant(&s.sections)?;
-                s.field=field;
+                s.tree.refresh(&field);s.field=field;
                 // Count the failed attempt explicitly; its detailed
                 // geometry work is not available from the old error API.
                 Ok((s,SurfaceSectionWork{majorant_fallbacks:1,..Default::default()}))
@@ -672,6 +733,93 @@ impl SurfaceSectionResident{
         w.block_products=products+fw.products;w.cold_factors=fw.cold_factors;
         w.bordered_factors=fw.bordered_factors;Ok((field,w,factor))
     }
+    /// One complete source subtree contribution. Source hull bounds
+    /// all its descendant fields; Region integrates over the entire
+    /// rectangle exactly once. No unresolved descendant is dropped.
+    fn source_term(&mut self,plane:usize,receiver:Rect,reflectance:I,id:usize,
+        work:&mut SurfaceSectionWork)->R<I>{
+        let node=self.tree.nodes[id];work.hierarchy_nodes+=1;
+        let kernel=self.kernel(plane,receiver,node.rect,work)?;
+        let [l,h]=kernel.endpoints();
+        let kernel=I::new(l,h.min(SCALE))?; // full-plane mass <=1
+        kernel.mul(reflectance)?.mul(node.bound)
+    }
+    /// Best-first complete hierarchical source cut for one receiver
+    /// rectangle. Every omitted subtree remains enclosed by its term.
+    /// A child pair is acquired only within the explicit node budget.
+    /// Match replacement endpoints exactly, then meet all valid totals.
+    fn hierarchical_row(&mut self,plane:usize,receiver:Rect,reflectance:I,
+        max_nodes:usize,tolerance:i128,work:&mut SurfaceSectionWork)->R<(I,Option<usize>)>{
+        use std::collections::BinaryHeap;
+        if plane>1||max_nodes==0||max_nodes>8191||tolerance<0{
+            return Err("surface hierarchical row budget")
+        }
+        let root=1-plane;let mut count=1;
+        let mut total=self.source_term(plane,receiver,reflectance,root,work)?;
+        let mut best=total;
+        let width=|a:I|{let [l,h]=a.endpoints();h-l};
+        let mut active=BTreeMap::from([(root,total)]);
+        let mut queue=BinaryHeap::new();
+        if self.tree.nodes[root].children.is_some()&&width(total)>0{queue.push((width(total),root));}
+        while width(best)>tolerance&&count+2<=max_nodes{
+            let Some((_,id))=queue.pop() else{break};
+            let [a,b]=self.tree.nodes[id].children.expect("internal source");
+            let old=active.remove(&id).expect("active source");
+            let x=self.source_term(plane,receiver,reflectance,a,work)?;
+            let y=self.source_term(plane,receiver,reflectance,b,work)?;
+            count+=2;work.hierarchy_splits+=1;
+            let [l,h]=total.endpoints();let [m,n]=old.endpoints();
+            total=I::new(l.checked_sub(m).ok_or("source cut lower replacement")?,
+                h.checked_sub(n).ok_or("source cut upper replacement")?)?.add(x)?.add(y)?;
+            best=meet_density(best,total)?;
+            for (k,z) in [(a,x),(b,y)]{
+                active.insert(k,z);
+                if self.tree.nodes[k].children.is_some()&&width(z)>0{queue.push((width(z),k));}
+            }
+        }
+        work.hierarchy_open+=queue.len();
+        let hint=active.iter().filter_map(|(&id,&z)|{
+            self.tree.nodes[id].hint.and_then(|k|self.tree.nodes[k].leaf_index).map(|i|(width(z),i))
+        }).max().map(|(_,i)|i);
+        Ok((best,hint))
+    }
+    /// The observer may refine a selected receiver section without
+    /// scanning its opposite leaves. Each child uses a bounded complete
+    /// hierarchical source cut and retains the parent's physical prior.
+    pub fn refine_virtual(&mut self,index:usize,max_nodes:usize,tolerance:i128)->R<SurfaceSectionWork>{
+        if self.sections.len()>=4096{return Err("local surface section capacity")}
+        let parent=*self.sections.get(index).ok_or("surface section index")?;
+        let (a,b)=parent.rect.split().ok_or("surface section terminal")?;
+        let mut work=SurfaceSectionWork::default();let mut bounds=[self.field[index];2];
+        for (k,rect) in [a,b].into_iter().enumerate(){
+            let (value,_)=self.hierarchical_row(parent.plane,rect,parent.reflectance,max_nodes,tolerance,&mut work)?;
+            bounds[k]=meet_density(parent.emission.add(value)?,self.field[index])?;
+            work.inherited_bounds+=1;
+        }
+        self.tree.split(index,[a,b],bounds);
+        self.sections[index].rect=a;self.sections.insert(index+1,SurfaceSection{rect:b,..parent});
+        self.field[index]=bounds[0];self.field.insert(index+1,bounds[1]);
+        work.local_splits=1;Ok(work)
+    }
+    pub fn probe_hierarchical(&mut self,plane:usize,point:[i64;2],max_nodes:usize,tolerance:i128)
+        ->R<(I,Option<usize>,SurfaceSectionWork)>{
+        let indices=self.tree.leaves_at(plane,point);
+        if indices.is_empty(){return Err("surface observation outside cover")}
+        let mut work=SurfaceSectionWork::default();let mut result:Option<I>=None;
+        let mut hint=None;let mut score=0;
+        let rect=Rect{lo:point,hi:point};
+        for i in indices{
+            let r=self.sections[i];
+            let (row,source)=self.hierarchical_row(plane,rect,r.reflectance,max_nodes,tolerance,&mut work)?;
+            let value=meet_density(r.emission.add(row)?,self.field[i])?;
+            let [l,h]=value.endpoints();
+            if hint.is_none()||h-l>score{
+                hint=source.or_else(||r.rect.split().map(|_|i));score=h-l;
+            }
+            result=Some(match result{None=>value,Some(z)=>hull_density(z,value)});
+        }
+        Ok((result.ok_or("surface observation outside cover")?,hint,work))
+    }
     /// A cheap same-scene refinement of just the selected section.
     /// The complete old field remains an enclosure of all source
     /// contributions. The two new receiver rows evaluate the physical
@@ -696,6 +844,7 @@ impl SurfaceSectionResident{
             }
             bounds[k]=meet_density(value,self.field[index])?;w.inherited_bounds+=1;
         }
+        self.tree.split(index,[a,b],bounds);
         self.sections[index].rect=a;
         self.sections.insert(index+1,SurfaceSection{rect:b,..parent});
         self.field[index]=bounds[0];self.field.insert(index+1,bounds[1]);
@@ -715,7 +864,7 @@ impl SurfaceSectionResident{
                 .mul(r.reflectance)?.mul(self.field[j])?)?;
             w.local_terms+=1;
         }
-        self.field[index]=meet_density(value,self.field[index])?;w.inherited_bounds=1;
+        self.field[index]=meet_density(value,self.field[index])?;self.tree.set_leaf(index,self.field[index]);w.inherited_bounds=1;
         Ok(w)
     }
     /// Explicit cold rebase when a complete current-cut inverse is
@@ -725,7 +874,7 @@ impl SurfaceSectionResident{
         for (i,v) in field.iter_mut().enumerate(){
             *v=meet_density(*v,self.field[i])?;w.inherited_bounds+=1;
         }
-        self.field=field;self.factor=Some(factor);Ok(w)
+        self.tree.refresh(&field);self.field=field;self.factor=Some(factor);Ok(w)
     }
     /// Same physical scene, finer representation. Intersect every
     /// resulting enclosure with its old parent (including unchanged
@@ -740,6 +889,7 @@ impl SurfaceSectionResident{
             let old=if i<=index{i}else{i-1};
             *v=meet_density(*v,self.field[old])?;w.inherited_bounds+=1;
         }
+        self.tree.split(index,[a,b],[field[index],field[index+1]]);self.tree.refresh(&field);
         self.sections=sections;self.field=field;self.factor=Some(factor);Ok(w)
     }
     /// Local change of emission/reflectance with a signed physical
@@ -759,7 +909,7 @@ impl SurfaceSectionResident{
         let mut defect=vec![zero();sections.len()];
         defect[index]=I::exact(de).add(I::exact(dr).mul(mass)?)?;
         let (field,w)=surface_residual_edit(&sections,&self.field,&defect)?;
-        self.sections=sections;self.field=field;self.generation=generation;self.factor=None;
+        self.tree.refresh(&field);self.sections=sections;self.field=field;self.generation=generation;self.factor=None;
         Ok(w)
     }
     /// A material or emission edit changes the physical problem;
@@ -777,12 +927,12 @@ impl SurfaceSectionResident{
         if same_operator{
             if let Some(factor)=self.factor.as_ref().filter(|f|f.t.len()==sections.len()){
                 let (field,products)=factor.solve(&sections.iter().map(|s|s.emission).collect::<Vec<_>>())?;
-                self.sections=sections;self.field=field;self.generation=generation;
+                self.tree.refresh(&field);self.sections=sections;self.field=field;self.generation=generation;
                 return Ok(SurfaceSectionWork{block_products:products,..Default::default()})
             }
         }
         let (field,w,factor)=self.solve_cut(&sections,None)?;
-        self.sections=sections;self.field=field;self.factor=Some(factor);self.generation=generation;Ok(w)
+        self.tree.refresh(&field);self.sections=sections;self.field=field;self.factor=Some(factor);self.generation=generation;Ok(w)
     }
     /// A blocker change invalidates geometry pairs only where old OR
     /// new projected footprints intersect. Includes zero coefficients.
@@ -831,12 +981,13 @@ impl SurfaceSectionResident{
                 defect.push(if hit{s.reflectance.mul(mass)?}else{zero()});
             }
             let (field,w)=surface_residual_edit(&self.sections,&self.field,&defect)?;
-            self.field=field;self.blockers=blockers;self.geometry=geometry;
+            self.tree.refresh(&field);self.field=field;self.blockers=blockers;self.geometry=geometry;
             self.generation=generation;self.factor=None;return Ok(w)
         }
         let mut trial=Self{sections:self.sections.clone(),field:vec![],gap:self.gap,blockers,
-            geometry,generation,cache_limit:self.cache_limit,tolerance:self.tolerance,max_cells:self.max_cells,factor:None};
-        let (field,w,factor)=trial.solve_cut(&trial.sections.clone(),None)?;trial.field=field;trial.factor=Some(factor);
+            geometry,generation,cache_limit:self.cache_limit,tolerance:self.tolerance,max_cells:self.max_cells,factor:None,
+            tree:self.tree.clone()};
+        let (field,w,factor)=trial.solve_cut(&trial.sections.clone(),None)?;trial.tree.refresh(&field);trial.field=field;trial.factor=Some(factor);
         *self=trial;Ok(w)
     }
     /// Evaluate the fixed-point equation at one hitscan point using
@@ -872,12 +1023,9 @@ impl SurfaceSectionResident{
     /// boundaries hull the adjacent sections (safe for either material).
     pub fn observe(&self,plane:usize,point:[i64;2])->R<I>{
         let mut result:Option<I>=None;
-        for (s,&z) in self.sections.iter().zip(&self.field){
-            if s.plane==plane&&(0..2).all(|i|s.rect.lo[i]<=point[i]&&point[i]<=s.rect.hi[i]){
-                result=Some(match result{None=>z,Some(a)=>{
-                    let [l,h]=a.endpoints();let [m,n]=z.endpoints();I::new(l.min(m),h.max(n))?
-                }});
-            }
+        for i in self.tree.leaves_at(plane,point){
+            let z=self.field[i];
+            result=Some(match result{None=>z,Some(a)=>hull_density(a,z)});
         }
         result.ok_or("surface observation outside cover")
     }
@@ -903,6 +1051,7 @@ pub struct SurfaceColourWork{
     pub acquired_pairs:usize,pub reused_pairs:usize,pub kernel_cells:usize,
     pub blocker_tests:usize,pub block_products:usize,
     pub local_terms:usize,pub cold_factors:usize,pub bordered_factors:usize,
+    pub hierarchy_nodes:usize,pub hierarchy_splits:usize,
 }
 impl SurfaceColourWork{
     fn record(&mut self,w:SurfaceSectionWork){
@@ -910,6 +1059,7 @@ impl SurfaceColourWork{
         self.kernel_cells+=w.kernel_cells;self.blocker_tests+=w.blocker_tests;
         self.block_products+=w.block_products;self.local_terms+=w.local_terms;
         self.cold_factors+=w.cold_factors;self.bordered_factors+=w.bordered_factors;
+        self.hierarchy_nodes+=w.hierarchy_nodes;self.hierarchy_splits+=w.hierarchy_splits;
     }
 }
 /// Query a fixed hitscan point on a common physical chart. All bands
@@ -925,6 +1075,7 @@ pub fn acquire_surface_colour(bands:&mut [SurfaceBand],
     if bands.len()>4096||max_probes>4096||max_splits>64{return Err("surface colour budget")}
     let mut fields=bands.iter().map(|b|b.surface.observe(plane,point)).collect::<R<Vec<_>>>()?;
     let mut choices=vec![None;bands.len()];let mut probed=vec![false;bands.len()];
+    let mut probe_budget=vec![1usize;bands.len()];
     let mut work=SurfaceColourWork::default();
     loop{
         let mut energy=vec![EnergyInterval::exact(0);Cie1931Samples::BINS];
@@ -942,18 +1093,20 @@ pub fn acquire_surface_colour(bands:&mut [SurfaceBand],
         }
         if work.probes<max_probes{
             if let Some(i)=(0..bands.len()).filter(|&i|!probed[i]).max_by_key(|&i|scores[i]){
-                let (z,choice,w)=bands[i].surface.probe(plane,point)?;
-                fields[i]=meet_density(fields[i],z)?;choices[i]=choice;probed[i]=true;
+                let (z,choice,w)=bands[i].surface.probe_hierarchical(plane,point,probe_budget[i],0)?;
+                fields[i]=meet_density(fields[i],z)?;choices[i]=choice;
+                probed[i]=w.hierarchy_open==0||probe_budget[i]>=8191;
+                probe_budget[i]=(2*probe_budget[i]+1).min(8191);
                 work.probes+=1;work.record(w);continue
             }
         }
         if work.splits>=max_splits||work.probes>=max_probes{return Ok((None,work))}
         let Some(i)=(0..bands.len()).filter(|&i|choices[i].is_some()).max_by_key(|&i|scores[i])
             else{return Ok((None,work))};
-        let w=bands[i].surface.refine_local(choices[i].take().expect("selected split"))?;
+        let w=bands[i].surface.refine_virtual(choices[i].take().expect("selected split"),7,0)?;
         work.splits+=1;work.record(w);
         fields[i]=meet_density(fields[i],bands[i].surface.observe(plane,point)?)?;
-        probed[i]=false;
+        probed[i]=false;probe_budget[i]=1;
     }
 }
 impl PassiveNetwork{
@@ -1164,6 +1317,23 @@ mod tests{
         let observer=table.compile(CieSupport::PointSamples,&[]).unwrap();
         let (code,w)=acquire_surface_colour(&mut bands,&observer,1,[2,2],0,0).unwrap();
         assert_eq!(code,Some([0;3]));assert_eq!(w.probes,0);assert_eq!(w.splits,0);
+    }
+    #[test]fn hierarchical_surface_probe_uses_complete_coarse_source(){
+        let p=Rect{lo:[0,0],hi:[16,16]};let half=I::ratio(1,2).unwrap();
+        let a=SurfaceSection{plane:0,rect:p,emission:one(),reflectance:half};
+        let b=SurfaceSection{plane:1,rect:p,emission:zero(),reflectance:half};
+        let (mut s,_)=SurfaceSectionResident::new(a,b,32,vec![],0,1,1000).unwrap();
+        for _ in 0..3{s.refine_virtual(0,1,0).unwrap();}
+        let (coarse,_,w)=s.probe_hierarchical(1,[2,2],1,0).unwrap();
+        assert_eq!(w.hierarchy_nodes,1);assert_eq!(w.block_products,0);
+        let (fine,_,w)=s.probe_hierarchical(1,[2,2],7,0).unwrap();
+        assert!(w.hierarchy_nodes<=7);
+        let [l,h]=fine.endpoints();let [m,n]=coarse.endpoints();assert!(m<=l&&h<=n);
+        assert_eq!(s.tree.leaves.len(),s.fields().len());
+        s.edit_section(0,zero(),half).unwrap();
+        for (&id,&v) in s.tree.leaves.iter().zip(s.fields()){assert_eq!(s.tree.nodes[id].bound,v);}
+        s.edit_blocker(0,Some(Blocker{z:16,rect:p})).unwrap();
+        let (v,_,_)=s.probe_hierarchical(1,[2,2],1,0).unwrap();assert_eq!(v,zero());
     }
     #[test]fn analytic_plane_prior_survives_close_surface_and_refinement(){
         let p=Rect{lo:[0,0],hi:[64,64]};let half=I::ratio(1,2).unwrap();
