@@ -344,14 +344,17 @@ pub struct OrientedSurface {pub patch:OrientedPatch,pub emission:I,pub reflectan
 struct FieldNode {surface:usize, domain:Domain, parent:Option<usize>,
     children:Option<[usize;2]>, field:I}
 #[derive(Clone,Copy,Debug)]
-struct SceneTerm {mass:I, hull:I, contribution:I}
+struct SceneTerm {mass:I, hull:I, contribution:I, dirty:bool}
 #[derive(Clone,Debug)]
-struct SceneCut {terms:BTreeMap<usize,SceneTerm>, total:I,best:I}
+struct SceneCut {terms:BTreeMap<usize,SceneTerm>, total:I,best:I,generation:u64}
 #[derive(Clone,Copy,Debug,Default)]
 pub struct OrientedSceneWork {pub acquired:usize,pub refreshed:usize,
     pub opened:usize,pub blocker_tests:usize}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct OrientedSceneRevisionWork{pub recertified_pairs:usize,pub retained_pairs:usize,
+    pub dirty_terms:usize,pub kernel_cells:usize,pub blocker_tests:usize}
 pub struct OrientedSceneResident {
-    surfaces:Vec<OrientedSurface>, regions:BTreeMap<(usize,usize),OrientedRegion>,
+    blockers:Vec<Surface>, surfaces:Vec<OrientedSurface>, regions:BTreeMap<(usize,usize),OrientedRegion>,
     root_mass:BTreeMap<(usize,usize),I>, nodes:Vec<FieldNode>,
     roots:Vec<usize>, cuts:BTreeMap<usize,SceneCut>, q:I,
     generation:u64, node_limit:usize, term_limit:usize, sweep_cursor:usize,
@@ -402,7 +405,7 @@ impl OrientedSceneResident {
             field:I::new(s.emission.endpoints()[0],cap.endpoints()[1])?
         })).collect::<R<Vec<_>>>()?;
         let roots=(0..surfaces.len()).collect();
-        Ok(Self{surfaces,regions,root_mass,nodes,roots,cuts:BTreeMap::new(),
+        Ok(Self{blockers,surfaces,regions,root_mass,nodes,roots,cuts:BTreeMap::new(),
             q,generation:0,node_limit,term_limit,sweep_cursor:0})
     }
     pub fn roots(&self)->&[usize]{&self.roots}
@@ -423,7 +426,7 @@ impl OrientedSceneResident {
             w.blocker_tests+=work.blocker_tests;m
         };
         w.acquired+=1;
-        Ok(SceneTerm{mass,hull:s.field,contribution:mass.mul(s.field)?})
+        Ok(SceneTerm{mass,hull:s.field,contribution:mass.mul(s.field)?,dirty:false})
     }
     fn publish_field(&mut self,mut id:usize,field:I)->R<()>{
         // Prepare ancestor hulls before publication; every sibling
@@ -465,9 +468,19 @@ impl OrientedSceneResident {
             for &j in &self.roots{if self.nodes[j].surface!=r.surface{
                 let t=self.term(id,j,&mut w)?;total=total.add(t.contribution)?;terms.insert(j,t);
             }}
-            SceneCut{terms,total,best:total}
+            SceneCut{terms,total,best:total,generation:self.generation}
         };
+        // Dirty geometry must be refreshed as a complete cut before
+        // its total is usable. Insufficient budget retains the current
+        // generation's certified field prior and leaves the cut pending.
+        let dirty=cut.terms.values().filter(|t|t.dirty).count();
+        if w.acquired+dirty>budget{return Ok((r.field,w))}
         for (&j,t) in cut.terms.iter_mut(){
+            if t.dirty{
+                let next=self.term(id,j,&mut w)?;
+                cut.total=endpoint_replace(cut.total,t.contribution,next.contribution)?;
+                *t=next;w.refreshed+=1;continue
+            }
             let h=self.nodes[j].field;
             if h!=t.hull{
                 let next=t.mass.mul(h)?;
@@ -475,7 +488,8 @@ impl OrientedSceneResident {
                 t.hull=h;t.contribution=next;w.refreshed+=1;
             }
         }
-        cut.best=meet(cut.best,cut.total)?;
+        if cut.generation==self.generation{cut.best=meet(cut.best,cut.total)?;}
+        else{cut.best=cut.total;cut.generation=self.generation;}
         let material=self.surfaces[r.surface];
         let mut bound=meet(r.field,material.emission.add(material.reflectance.mul(cut.best)?)?)?;
         while width(bound)>tolerance&&w.acquired+2<=budget&&other+cut.terms.len()<self.term_limit{
@@ -540,8 +554,9 @@ impl OrientedSceneResident {
             if budget<need{return Ok((self.nodes[id].field,hint,OrientedSceneWork::default(),true))}
         }
         let (z,w)=self.tighten(id,budget,tolerance)?;
-        let more=width(z)>tolerance&&self.retained_terms()<self.term_limit&&
-            self.cuts[&id].terms.keys().any(|&j|self.nodes[j].children.is_some());
+        let more=self.cuts[&id].terms.values().any(|t|t.dirty)||
+            (width(z)>tolerance&&self.retained_terms()<self.term_limit&&
+             self.cuts[&id].terms.keys().any(|&j|self.nodes[j].children.is_some()));
         Ok((z,hint,w,more))
     }
 
@@ -561,7 +576,8 @@ impl OrientedSceneResident {
     }
     /// Material edits change the physical witness. Re-certify the
     /// combined row contraction and reset all fields to a valid prior.
-    /// Preserve the source trees and root geometry; no stale best meets.
+    /// Preserve all source partitions and geometry terms; old best
+    /// meets are discarded lazily after complete term refresh.
     pub fn edit_material(&mut self,surface:usize,emission:I,reflectance:I)->R<()>{
         let mut materials=self.surfaces.clone();
         let s=materials.get_mut(surface).ok_or("scene surface")?;
@@ -571,7 +587,73 @@ impl OrientedSceneResident {
         let fields=self.nodes.iter().map(|n|I::new(materials[n.surface].emission.endpoints()[0],
             cap.endpoints()[1])).collect::<R<Vec<_>>>()?;
         for (n,f) in self.nodes.iter_mut().zip(fields){n.field=f;}
-        self.surfaces=materials;self.q=q;self.generation=generation;self.cuts.clear();Ok(())
+        self.surfaces=materials;self.q=q;self.generation=generation;Ok(())
+    }
+
+    /// Replace, remove, or append one explicit opaque blocker. Reopen
+    /// only terms whose old/new projected segment boxes cannot certify
+    /// clearance. Pair contraction is re-certified before publication.
+    /// The scene is still restricted to declared axis-aligned blockers.
+    pub fn edit_blocker(&mut self,slot:usize,replacement:Option<Surface>,pair_cells:usize)
+        ->R<OrientedSceneRevisionWork>{
+        if slot>self.blockers.len()||(slot==self.blockers.len()&&replacement.is_none())||
+            replacement.is_some_and(|b|!valid_blocker(b))||pair_cells==0||pair_cells>4095||
+            self.regions.len()*pair_cells>4_000_000{return Err("scene blocker revision")}
+        let old=self.blockers.get(slot).copied();
+        let mut blockers=self.blockers.clone();
+        match replacement{
+            Some(b)=>if slot==blockers.len(){blockers.push(b)}else{blockers[slot]=b},
+            None=>{blockers.remove(slot);}
+        }
+        if blockers.len()>4096||self.regions.len()*blockers.len()>1_000_000{
+            return Err("scene blocker limits")
+        }
+        let affected=|r:Vector,s:Vector,w:&mut OrientedSceneRevisionWork|->R<bool>{
+            let mut result=false;
+            for b in [old,replacement].into_iter().flatten(){
+                w.blocker_tests+=1;
+                if !matches!(visibility(r,s,b)?,Visibility::Clear){result=true;}
+            }
+            Ok(result)
+        };
+        let mut work=OrientedSceneRevisionWork::default();
+        let mut regions=BTreeMap::new();let mut root_mass=self.root_mass.clone();
+        for (&(i,j),region) in &self.regions{
+            let r=region.receiver.points(full_domain())?;
+            let s=region.source.points(full_domain())?;
+            let next=OrientedRegion::new(region.receiver,region.source,blockers.clone())?;
+            if affected(r,s,&mut work)?{
+                let a=next.acquire(full_domain(),0,pair_cells)?;
+                root_mass.insert((i,j),a.mass);work.recertified_pairs+=1;
+                work.kernel_cells+=a.work.cells;work.blocker_tests+=a.work.blocker_tests;
+            }else{work.retained_pairs+=1;}
+            regions.insert((i,j),next);
+        }
+        let (q,cap)=Self::prior(&self.surfaces,&root_mass)?;
+        let generation=self.generation.checked_add(1).ok_or("scene generation")?;
+        let fields=self.nodes.iter().map(|n|I::new(self.surfaces[n.surface].emission.endpoints()[0],
+            cap.endpoints()[1])).collect::<R<Vec<_>>>()?;
+        // Stage the complete dirty set; do not change live state on a
+        // failed geometry test or failed combined contraction check.
+        let mut dirty=Vec::new();
+        for (&i,cut) in &self.cuts{
+            let r=self.nodes[i];let rp=self.surfaces[r.surface].patch.points(r.domain)?;
+            for (&j,t) in &cut.terms{
+                let n=self.nodes[j];let sp=self.surfaces[n.surface].patch.points(n.domain)?;
+                // Cached root mass may have been re-certified using
+                // a different partition even if an individual box clears.
+                if t.dirty||affected(rp,sp,&mut work)?{
+                    dirty.push((i,j));
+                }
+            }
+        }
+        work.dirty_terms=dirty.len();
+        for (i,j) in dirty{
+            self.cuts.get_mut(&i).expect("staged cut").terms.get_mut(&j).expect("staged term").dirty=true;
+        }
+        for (n,f) in self.nodes.iter_mut().zip(fields){n.field=f;}
+        self.blockers=blockers;self.regions=regions;self.root_mass=root_mass;
+        self.q=q;self.generation=generation;Ok(work)
     }
 }
 #[cfg(test)]
@@ -595,9 +677,10 @@ mod scene_tests{
         assert!(w.acquired<=2);assert!(first.endpoints()[0]<=second.endpoints()[0]);
         assert!(second.endpoints()[1]<=first.endpoints()[1]);
         let (_,w)=scene.tighten(0,0,0).unwrap();assert_eq!(w.acquired,0);
-        let old=scene.generation();
+        let old=scene.generation();let retained=scene.retained_terms();
         scene.edit_material(1,zero(),rho).unwrap();assert_eq!(scene.generation(),old+1);
-        assert_eq!(scene.retained_terms(),0);
+        assert_eq!(scene.retained_terms(),retained);
+        let (_,w)=scene.tighten(0,0,0).unwrap();assert_eq!(w.acquired,0);
         assert!(scene.observe(1,[I::ratio(1,2).unwrap();2]).is_ok());
     }
 }
