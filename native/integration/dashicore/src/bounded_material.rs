@@ -533,7 +533,7 @@ pub struct SurfaceSectionWork{
     pub acquired_pairs:usize,pub reused_pairs:usize,pub kernel_cells:usize,
     pub blocker_tests:usize,pub block_products:usize,pub inherited_bounds:usize,
     pub cold_factors:usize,pub bordered_factors:usize,pub retained_coefficients:usize,
-    pub border_refusals:usize,
+    pub border_refusals:usize,pub local_splits:usize,pub local_terms:usize,
 }
 type SectionPair=(usize,Rect,Rect);
 /// Two facing planar diffuse surfaces, no same-plane transfer. Geometry
@@ -581,6 +581,7 @@ impl SurfaceSectionResident{
     }
     fn solve_cut(&mut self,sections:&[SurfaceSection],split:Option<usize>)->R<(Vec<I>,SurfaceSectionWork,PositiveFactor)>{
         let n=sections.len();
+        let split=split.filter(|_|self.factor.as_ref().is_some_and(|f|f.t.len()+1==n));
         if n>64||sections.iter().any(|s|s.emission.endpoints()[0]<0){
             return Err("surface section capacity or emission")
         }
@@ -618,6 +619,61 @@ impl SurfaceSectionResident{
         w.block_products=products+fw.products;w.cold_factors=fw.cold_factors;
         w.bordered_factors=fw.bordered_factors;Ok((field,w,factor))
     }
+    /// A cheap same-scene refinement of just the selected section.
+    /// The complete old field remains an enclosure of all source
+    /// contributions. The two new receiver rows evaluate the physical
+    /// equation against those priors; no global matrix is constructed.
+    /// This is valid even without a fine-cut contraction certificate.
+    /// The original coarse inverse is retained but is NOT used as the
+    /// factor of the new cut. Global refine may cold-rebase later.
+    pub fn refine_local(&mut self,index:usize)->R<SurfaceSectionWork>{
+        if self.sections.len()>=4096{return Err("local surface section capacity")}
+        let parent=*self.sections.get(index).ok_or("surface section index")?;
+        let (a,b)=parent.rect.split().ok_or("surface section terminal")?;
+        let sections=self.sections.clone();
+        let mut w=SurfaceSectionWork::default();
+        let mut bounds=[self.field[index];2];
+        for (k,rect) in [a,b].into_iter().enumerate(){
+            let mut value=parent.emission;
+            for (j,s) in sections.iter().enumerate(){
+                if s.plane==parent.plane{continue}
+                let kernel=self.kernel(parent.plane,rect,s.rect,&mut w)?;
+                value=value.add(kernel.mul(parent.reflectance)?.mul(self.field[j])?)?;
+                w.local_terms+=1;
+            }
+            bounds[k]=meet_density(value,self.field[index])?;w.inherited_bounds+=1;
+        }
+        self.sections[index].rect=a;
+        self.sections.insert(index+1,SurfaceSection{rect:b,..parent});
+        self.field[index]=bounds[0];self.field.insert(index+1,bounds[1]);
+        w.local_splits=1;Ok(w)
+    }
+    /// Re-evaluate one existing leaf against complete current priors.
+    /// The meet only tightens a same-scene enclosure. Other leaves are
+    /// unchanged. Repeated calls can propagate new constraints in
+    /// observer-selected order without materializing a dense operator.
+    pub fn tighten_local(&mut self,index:usize)->R<SurfaceSectionWork>{
+        let r=*self.sections.get(index).ok_or("surface section index")?;
+        let sections=self.sections.clone();let mut w=SurfaceSectionWork::default();
+        let mut value=r.emission;
+        for (j,s) in sections.iter().enumerate(){
+            if r.plane==s.plane{continue}
+            value=value.add(self.kernel(r.plane,r.rect,s.rect,&mut w)?
+                .mul(r.reflectance)?.mul(self.field[j])?)?;
+            w.local_terms+=1;
+        }
+        self.field[index]=meet_density(value,self.field[index])?;w.inherited_bounds=1;
+        Ok(w)
+    }
+    /// Explicit cold rebase when a complete current-cut inverse is
+    /// needed. Parent bounds remain valid under this same-scene operation.
+    pub fn rebase_factor(&mut self)->R<SurfaceSectionWork>{
+        let (mut field,mut w,factor)=self.solve_cut(&self.sections.clone(),None)?;
+        for (i,v) in field.iter_mut().enumerate(){
+            *v=meet_density(*v,self.field[i])?;w.inherited_bounds+=1;
+        }
+        self.field=field;self.factor=Some(factor);Ok(w)
+    }
     /// Same physical scene, finer representation. Intersect every
     /// resulting enclosure with its old parent (including unchanged
     /// leaves). Failed solve leaves the old cut and field published.
@@ -643,7 +699,7 @@ impl SurfaceSectionResident{
         s.emission=emission;s.reflectance=reflectance;
         let generation=self.generation.checked_add(1).ok_or("surface generation")?;
         if same_operator{
-            if let Some(factor)=&self.factor{
+            if let Some(factor)=self.factor.as_ref().filter(|f|f.t.len()==sections.len()){
                 let (field,products)=factor.solve(&sections.iter().map(|s|s.emission).collect::<Vec<_>>())?;
                 self.sections=sections;self.field=field;self.generation=generation;
                 return Ok(SurfaceSectionWork{block_products:products,..Default::default()})
@@ -744,12 +800,14 @@ pub struct SurfaceColourWork{
     pub observer_tests:usize,pub probes:usize,pub splits:usize,
     pub acquired_pairs:usize,pub reused_pairs:usize,pub kernel_cells:usize,
     pub blocker_tests:usize,pub block_products:usize,
+    pub local_terms:usize,pub cold_factors:usize,pub bordered_factors:usize,
 }
 impl SurfaceColourWork{
     fn record(&mut self,w:SurfaceSectionWork){
         self.acquired_pairs+=w.acquired_pairs;self.reused_pairs+=w.reused_pairs;
         self.kernel_cells+=w.kernel_cells;self.blocker_tests+=w.blocker_tests;
-        self.block_products+=w.block_products;
+        self.block_products+=w.block_products;self.local_terms+=w.local_terms;
+        self.cold_factors+=w.cold_factors;self.bordered_factors+=w.bordered_factors;
     }
 }
 /// Query a fixed hitscan point on a common physical chart. All bands
@@ -790,7 +848,7 @@ pub fn acquire_surface_colour(bands:&mut [SurfaceBand],
         if work.splits>=max_splits||work.probes>=max_probes{return Ok((None,work))}
         let Some(i)=(0..bands.len()).filter(|&i|choices[i].is_some()).max_by_key(|&i|scores[i])
             else{return Ok((None,work))};
-        let w=bands[i].surface.refine(choices[i].take().expect("selected split"))?;
+        let w=bands[i].surface.refine_local(choices[i].take().expect("selected split"))?;
         work.splits+=1;work.record(w);
         fields[i]=meet_density(fields[i],bands[i].surface.observe(plane,point)?)?;
         probed[i]=false;
@@ -1004,6 +1062,26 @@ mod tests{
         let observer=table.compile(CieSupport::PointSamples,&[]).unwrap();
         let (code,w)=acquire_surface_colour(&mut bands,&observer,1,[2,2],0,0).unwrap();
         assert_eq!(code,Some([0;3]));assert_eq!(w.probes,0);assert_eq!(w.splits,0);
+    }
+    #[test]fn local_surface_split_retains_coarse_factor_and_sound_fields(){
+        let p=Rect{lo:[0,0],hi:[16,16]};let half=I::ratio(1,2).unwrap();
+        let a=SurfaceSection{plane:0,rect:p,emission:one(),reflectance:half};
+        let b=SurfaceSection{plane:1,rect:p,emission:zero(),reflectance:half};
+        let (mut s,_)=SurfaceSectionResident::new(a,b,32,vec![],0,1,1000).unwrap();
+        let old=s.fields().to_vec();
+        let w=s.refine_local(0).unwrap();
+        assert_eq!(w.local_splits,1);assert_eq!(w.local_terms,2);
+        assert_eq!(w.block_products,0);assert_eq!(w.cold_factors,0);
+        assert_eq!(s.fields()[2],old[1]);assert_eq!(s.factor.as_ref().unwrap().t.len(),2);
+        let w=s.tighten_local(2).unwrap();assert_eq!(w.local_terms,2);
+        let before=s.fields().to_vec();let w=s.rebase_factor().unwrap();
+        assert_eq!(w.cold_factors,1);assert_eq!(s.factor.as_ref().unwrap().t.len(),3);
+        for (i,z) in s.fields().iter().enumerate(){
+            let [l,h]=z.endpoints();let [m,n]=before[i].endpoints();assert!(m<=l&&h<=n);
+        }
+        s.refine_local(0).unwrap();
+        let w=s.edit_section(0,zero(),half).unwrap();
+        assert_eq!(w.cold_factors,1);assert_eq!(s.factor.as_ref().unwrap().t.len(),4);
     }
     #[test]fn retained_positive_factor_principal_and_border(){
         let q=I::ratio(1,8).unwrap();

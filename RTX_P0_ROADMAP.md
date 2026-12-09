@@ -1330,3 +1330,24 @@ cold/bordered/refused counts and retained coefficient count.
 Same-scene parent intersection remains mandatory. Current cap 64,
 dense inverse storage and complete row check remain; not an H-matrix
 or general sublinear scene algorithm. Native regressions written.
+
+
+### Deferred local physical equation refinement
+
+The actual SurfaceColour acquisition now uses refine_local rather than
+forcing the global comparison inverse to the finer leaf count.
+For a selected parent, compute the two child receiver rows using the
+complete retained source enclosures, then intersect each result with
+its parent. No same-plane transfer in this restricted geometry.
+All other leaf enclosures remain valid and unchanged. tighten_local
+can propagate one selected row's newer constraints without a dense
+matrix. Local section cap 4096; per-pair kernel acquisition retains
+its existing explicit budget. No fine inverse or fine contraction
+proof is needed for same-scene interval meets. The old coarse factor
+is retained but its dimension is checked before all use; explicit
+rebase_factor or global refine can cold-rebase <=64 leaves. Material
+and blocker edits still require a global rebase when a current factor
+is absent; above 64 they refuse, not silently reuse stale bounds.
+Observation loop uses actual CIE admission and local refinements.
+Native regression source checks no block products, unchanged sibling,
+local propagation, explicit rebase, and stale-factor refusal/rebuild.
