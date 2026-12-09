@@ -159,3 +159,25 @@ this implementation retains Jones complex amplitudes instead.
 The matrix geometric-series tail for a strict induced norm is
 classical Neumann series analysis. DASHI-specific integration is
 bounded acquisition and reuse in the existing coherent carrier.
+
+
+### Hierarchical radiosity and conservative physical field bounds
+
+- P. Hanrahan, D. Salzman, L. Aupperle, *A Rapid Hierarchical Radiosity
+  Algorithm*, SIGGRAPH 1991, pp. 197–206,
+  https://graphics.stanford.edu/papers/rad/ . Adaptive hierarchical
+  form-factor acquisition is established prior art.
+- D. Lischinski, B. Smits, D. P. Greenberg, *Bounds and Error Estimates
+  for Radiosity*, SIGGRAPH 1994, pp. 67–74,
+  https://doi.org/10.1145/192161.192176 . Conservative bounds on the
+  exact radiosity function, including propagated interreflection
+  errors, are established prior art.
+- Principal inverse deletion, block Schur complementation,
+  positive elimination, and contraction/resolvent estimates are
+  classical numerical linear algebra and operator theory.
+
+The local contribution is integration into the original indexed
+DASHI surface/field owners with outward Q40 bounds, same-witness
+meets, explicit complete source cuts, revision receipts, and
+actual calibrated-input CIE admission. No claim to invent
+hierarchical radiosity or conservative radiosity error estimation.

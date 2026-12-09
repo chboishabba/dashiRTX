@@ -1436,3 +1436,31 @@ cases). Every query encloses the exact finite source sum and
 increasing budgets never widen the retained meet. Counts are
 model node visits, not native geometry execution or frame timing.
 Actual Rust integration and Agda kernel remain unexecuted.
+
+
+## Reconciled P0 after retained operator virtualization
+
+Formal head 2197c020 extends original coherent/regional owners
+with RetainedSchurExact, DeferredSurfaceRows, HierarchicalSourceCut
+and PlaneMassNumerator. Algebra and finite enclosure bodies are
+source-written, not kernel accepted. Classical hierarchical
+radiosity and conservative physical radiosity bounds explicitly
+attributed in PRIOR_ART.md.
+
+A/B: same-scene virtual source/receiver cuts, local equation meets,
+retained inverse borders and physical edit defects now source
+written for restricted two-plane diffuse geometry. Remaining:
+persistent active source-cut continuation across observer probes
+(currently repeats bounded traversal with cached geometry);
+nonlinear/large-scale factor conditioning, generalized geometry
+visibility incidence and nonparallel surface acquisition.
+C: general oriented interface geometry, angular response, coherent
+and diffuse scene weld, measured/calibrated radiometry remain.
+D: Rust compilation, native regression execution, analytic
+continuum and machine correspondence, Agda kernel acceptance.
+E: resident Vulkan dispatch, bounded host/device lifecycle and
+matched rendering quality/time/memory comparison. No CI or GPU
+execution; no SLR edits. The 58 root-only stops refer to full-budget
+queries (not necessarily distinct fixtures), and the 6241/8783
+node counts compare against a complete binary-tree traversal,
+not an optimized leaf-only or GPU baseline.
