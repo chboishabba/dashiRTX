@@ -1204,3 +1204,23 @@ Surface energy can be converted exactly to the existing Q80
 coherent observer units without conflating energy and amplitude.
 Written clear/blocked geometry test, both-edge zero reopening,
 cold equality and exact diffuse energy regrid. Native not executed.
+
+
+### Source-wide physical field prior before chart acquisition
+
+For r>=z, the original finite Rayleigh-Sommerfeld kernel
+z(1-i*2*pi*nu*r) exp(i*2*pi*nu*r)/(2*pi*r^3) has magnitude
+at most 1/(2*pi*z^2)+nu/z. Multiply by aperture area and the
+original grammar's mean complex L1 mass to bound both field
+coordinates at every receiver point. The zero-phase sparse
+memo acquires that mass without a directional chart; exact zero
+mass admits a zero field immediately. A unit-modulus phase
+alignment preserves the bound. Q40 arithmetic refuses range
+failures. New acquire_with_coarse_priors obtains/reuses these
+per-source generation-bound envelopes, then uses the actual
+CIE admission before acquiring narrower directional fields.
+Missing priors never become zero. Coarse reservation/summary
+counters are independent of directional chart counters.
+Written dark-source prior test and exact 3-4-5 compressed path
+phase test. Native unexecuted. This is a conservative physical
+prior, not arbitrary source or geometry compression optimality.

@@ -442,6 +442,29 @@ impl BoundedSparseFrontier{
         }
         true
     }
+    /// Coarse field prior for EVERY receiver point in this parallel-plane
+    /// owner. For r>=gap, |RS| <= 1/(2*pi*gap²)+frequency/gap.
+    /// The original zero-phase grammar fold supplies the source mean
+    /// complex L1 mass, not the possibly cancelled complex mean.
+    /// No directional chart or receiver partition is constructed.
+    /// A common unit-modulus phase alignment preserves this bound.
+    pub fn coarse_field_bound(&mut self,budget:usize)->R<(C,SparseChirpWork)>{
+        if budget>16_000_000{return Err("bounded coarse field budget")}
+        let mut w=SparseChirpWork::default();
+        let span=3u32.pow(self.source.depth() as u32);
+        let (id,h,visits)=self.source.grammar_cell(SourceCell{x:0,y:0,side:span})?;
+        w.address_visits+=visits;
+        let m=self.memo.fold(&self.source,id,h,[zero();2],[zero();3],budget,&mut w)?;
+        w.stored_summaries=self.memo.entries.len();
+        if m.mass.endpoints()[1]==0{return Ok((C::ZERO,w))}
+        let tau=I::new(6908435304714,6908435304716)?;
+        let majorant=one().quotient(tau.mul(self.gap.square()?)?)?
+            .add(self.frequency.quotient(self.gap)?)?;
+        let area=self.half[0].mul(self.half[1])?.times_integer(4)?;
+        let radius=majorant.mul(area)?.mul(m.mass)?.endpoints()[1];
+        let bound=I::new(radius.checked_neg().ok_or("bounded coarse field radius")?,radius)?;
+        Ok((C{re:bound,im:bound},w))
+    }
     /// Compatibility observation with a separate fixed support-work cap.
     pub fn observe(&mut self,uv:[f64;2],budget:usize)->R<(C,SparseChirpWork)>{
         self.observe_with_budgets(uv,1_000_000,budget)
@@ -687,12 +710,12 @@ use dashi_rtx::operator_chart::{Cie1931Observer,Cie1931Samples,EnergyInterval};
 /// into the common detector frame. Orthogonal/incoherent modes use
 /// distinct mode IDs, not arbitrary phases.
 pub struct SpectralFieldSource{
-    bin:usize,mode:usize,phase:C,frontier:BoundedSparseFrontier,
+    bin:usize,mode:usize,phase:C,frontier:BoundedSparseFrontier,coarse:Option<(u64,C)>,
 }
 impl SpectralFieldSource{
     pub fn new(bin:usize,mode:usize,phase_turn_offset:I,frontier:BoundedSparseFrontier)->R<Self>{
         if bin>=Cie1931Samples::BINS{return Err("spectral field bin")}
-        Ok(Self{bin,mode,phase:phase_turns(phase_turn_offset)?,frontier})
+        Ok(Self{bin,mode,phase:phase_turns(phase_turn_offset)?,frontier,coarse:None})
     }
 }
 #[derive(Clone,Copy,Debug)]
@@ -705,6 +728,8 @@ pub struct SpectralReceiverWork{
     pub field_attempts:usize,pub field_failures:usize,pub parent_enclosures:usize,
     pub observer_tests:usize,pub field_plan_hits:usize,pub support_visits:usize,
     pub retained_field_hits:usize,pub admission_cache_hits:usize,
+    pub coarse_attempts:usize,pub coarse_hits:usize,pub coarse_failures:usize,
+    pub coarse_summaries:usize,pub coarse_reserved:usize,
     pub refreshed_rows:usize,pub summaries:usize,pub support_reserved:usize,
     pub summaries_reserved:usize,
 }
@@ -789,7 +814,22 @@ impl SpectralReceiver{
     /// fields, while complete colour stamps require the whole scene revision.
     pub fn acquire(&mut self,domain:[I;2],max_regions:usize,fields_per_region:usize,
         support_per_field:usize,summaries_per_field:usize)->R<SpectralReceiverReceipt>{
-        if max_regions==0||max_regions>1_000_000||fields_per_region>4096||
+        self.acquire_impl(domain,max_regions,fields_per_region,support_per_field,summaries_per_field,None)
+    }
+    /// Start with source-wide physical envelopes, acquired from immutable
+    /// grammar mass rather than the full directional fields. Missing
+    /// priors remain unresolved. A strict terminal colour test may stop
+    /// with no directional acquisition at all.
+    pub fn acquire_with_coarse_priors(&mut self,domain:[I;2],max_regions:usize,fields_per_region:usize,
+        support_per_field:usize,summaries_per_field:usize,coarse_per_source:usize)->R<SpectralReceiverReceipt>{
+        self.acquire_impl(domain,max_regions,fields_per_region,support_per_field,summaries_per_field,
+            Some(coarse_per_source))
+    }
+    fn acquire_impl(&mut self,domain:[I;2],max_regions:usize,fields_per_region:usize,
+        support_per_field:usize,summaries_per_field:usize,coarse_per_source:Option<usize>)
+        ->R<SpectralReceiverReceipt>{
+        if coarse_per_source.is_some_and(|n|n>16_000_000)||
+            max_regions==0||max_regions>1_000_000||fields_per_region>4096||
             support_per_field==0||support_per_field>1_000_000||
             summaries_per_field>16_000_000||
             max_regions.checked_mul(self.sources.len().max(1)).filter(|&n|n<=1_000_000).is_none()||
@@ -802,9 +842,34 @@ impl SpectralReceiver{
         cap.checked_mul(summaries_per_field).ok_or("spectral summary budget")?;
         let empty=|domain|SpectralReceiverPatch{domain,code:None,unresolved:None};
         let mut nodes=vec![(empty(domain),None::<[usize;2]>)];
-        let mut pending=vec![(0usize,vec![None::<C>;self.sources.len()])];
         let mut w=SpectralReceiverWork::default();
         let generations:Vec<u64>=self.sources.iter().map(|s|s.frontier.generation()).collect();
+        let mut initial=vec![None::<C>;self.sources.len()];
+        if let Some(budget)=coarse_per_source{
+            self.sources.len().checked_mul(budget).ok_or("spectral coarse budget")?;
+            let root=self.retained.get(&domain.map(I::endpoints));
+            let admitted=root.and_then(|r|r.code).is_some_and(|(g,_)|g==self.revision);
+            if !admitted{
+                for (i,s) in self.sources.iter_mut().enumerate(){
+                    let generation=generations[i];
+                    // Current retained exact-domain enclosures are already
+                    // valid, so do not reacquire their coarse source prior.
+                    if root.and_then(|r|r.fields[i]).is_some_and(|(g,_)|g==generation){continue}
+                    if let Some((g,z))=s.coarse{
+                        if g==generation{initial[i]=Some(z);w.coarse_hits+=1;continue}
+                    }
+                    w.coarse_attempts+=1;w.coarse_reserved+=budget;
+                    match s.frontier.coarse_field_bound(budget){
+                        Ok((field,work))=>{
+                            w.coarse_summaries+=work.summaries;
+                            initial[i]=Some(field);s.coarse=Some((generation,field));
+                        },
+                        Err(_)=>w.coarse_failures+=1,
+                    }
+                }
+            }
+        }
+        let mut pending=vec![(0usize,initial)];
         while let Some((id,mut fields))=pending.pop(){
             let region=nodes[id].0.domain;w.regions+=1;
             let key=region.map(I::endpoints);
@@ -937,6 +1002,14 @@ mod sparse_tests{
         let changed=scene.acquire(root,1,0,1,0).unwrap();
         assert!(changed.complete);assert_eq!(changed.work.retained_field_hits,2);
         assert_eq!(changed.work.field_attempts,0);assert_eq!(changed.work.admission_cache_hits,0);
+        // A dark scene can be admitted from source-wide mass alone,
+        // without directional charts or a previous colour receipt.
+        scene.edit_source_texel(0,0,0,Complex{re:0.,im:0.}).unwrap();
+        scene.clear_admission_cache();
+        let prior=scene.acquire_with_coarse_priors(root,1,0,1,0,100).unwrap();
+        assert!(prior.complete);assert_eq!(prior.patches[0].code,Some([0;3]));
+        assert_eq!(prior.work.coarse_attempts,2);assert_eq!(prior.work.field_attempts,0);
+        assert_eq!(prior.work.support_visits,0);
         let v=real(one());let flipped=align_field(v,I::ratio(1,2).unwrap()).unwrap();
         assert!(flipped.re.endpoints()[0]<=-SCALE&&flipped.re.endpoints()[1]>=-SCALE);
         let wide=C{re:I::new(-SCALE,SCALE).unwrap(),im:zero()};

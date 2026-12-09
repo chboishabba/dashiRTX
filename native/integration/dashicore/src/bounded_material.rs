@@ -627,6 +627,19 @@ mod tests{
         assert_eq!(resident.field(),before);assert_eq!(resident.generation(),2);
         assert!(PassivePair::new([[one(),zero()],[zero(),zero()]]).is_err());
     }
+    #[test]fn compressed_path_phase_without_leg_replay(){
+        use dashi_rtx::optical_chart::{Surface,Box3,Material,Ray,acquire_mirror_run};
+        let scene=[
+            Surface{id:1,axis:1,bounds:Box3{lo:[0,0,-1],hi:[3,0,1]},material:Material::Mirror([255;3])},
+            Surface{id:2,axis:1,bounds:Box3{lo:[0,3,-1],hi:[3,3,1]},material:Material::Mirror([255;3])},
+            Surface{id:3,axis:0,bounds:Box3{lo:[3,0,-1],hi:[3,3,1]},material:Material::Emitter}];
+        let run=acquire_mirror_run(&scene,Ray{origin:[0,1,0],direction:[3,4,0]}).unwrap();
+        assert_eq!(run.reflection_count(),1);assert_eq!(run.length_squared(),(225,9));
+        let (j,w)=BoundedJones::mirror_run_with_phase(&run,BoundedJones::identity(),
+            BoundedJones::identity(),I::ratio(1,4).unwrap()).unwrap();
+        let z=j.apply([real(one()),C::ZERO]).unwrap();
+        assert_eq!(z[0],C{re:zero(),im:one()});assert_eq!(w,2);
+    }
     #[test]fn direct_return_and_binary_power(){
         let k=BoundedJones::diagonal([real(I::ratio(1,2).unwrap());2]);
         let field=[real(one()),C::ZERO];
