@@ -704,6 +704,7 @@ pub struct SpectralReceiverWork{
     pub regions:usize,pub receiver_splits:usize,pub coarsened:usize,
     pub field_attempts:usize,pub field_failures:usize,pub parent_enclosures:usize,
     pub observer_tests:usize,pub field_plan_hits:usize,pub support_visits:usize,
+    pub retained_field_hits:usize,pub admission_cache_hits:usize,
     pub refreshed_rows:usize,pub summaries:usize,pub support_reserved:usize,
     pub summaries_reserved:usize,
 }
@@ -720,11 +721,21 @@ pub struct SpectralReceiverReceipt{
 pub struct SpectralReceiver{
     sources:Vec<SpectralFieldSource>,observer:Cie1931Observer,
     diffuse:Vec<EnergyInterval>,mode_weights:Vec<u128>,diffuse_generation:u64,
+    revision:u64,retained:BTreeMap<[[i128;2];2],RetainedSpectralRegion>,cache_slots:usize,
+}
+struct RetainedSpectralRegion{
+    fields:Vec<Option<(u64,C)>>,code:Option<(u64,[u8;3])>,
 }
 impl SpectralReceiver{
     pub fn new(sources:Vec<SpectralFieldSource>,observer:Cie1931Observer,
         diffuse:Vec<EnergyInterval>,mode_weights:Vec<u128>)->R<Self>{
-        if sources.len()>4096||diffuse.len()!=Cie1931Samples::BINS||
+        Self::with_cache_limit(sources,observer,diffuse,mode_weights,1_000_000)
+    }
+    /// Limit counts retained receiver/source slots, independently of
+    /// each original frontier's physical support and moment cache.
+    pub fn with_cache_limit(sources:Vec<SpectralFieldSource>,observer:Cie1931Observer,
+        diffuse:Vec<EnergyInterval>,mode_weights:Vec<u128>,cache_slots:usize)->R<Self>{
+        if cache_slots>1_000_000||sources.len()>4096||diffuse.len()!=Cie1931Samples::BINS||
             mode_weights.len()>1_000_000||sources.iter().any(|s|s.mode>=mode_weights.len()){
             return Err("spectral receiver domain")
         }
@@ -734,16 +745,30 @@ impl SpectralReceiver{
                 return Err("spectral receiver incompatible spatial charts")
             }
         }
-        Ok(Self{sources,observer,diffuse,mode_weights,diffuse_generation:0})
+        Ok(Self{sources,observer,diffuse,mode_weights,diffuse_generation:0,
+            revision:0,retained:BTreeMap::new(),cache_slots})
     }
     pub fn edit_source_texel(&mut self,source:usize,x:u32,y:u32,value:Complex)->R<DirectionalEditWork>{
-        self.sources.get_mut(source).ok_or("spectral source index")?.frontier.edit_texel(x,y,value)
+        let revision=self.revision.checked_add(1).ok_or("spectral receiver revision")?;
+        let edit=self.sources.get_mut(source).ok_or("spectral source index")?.frontier.edit_texel(x,y,value)?;
+        if edit.source_nodes>0{self.revision=revision}
+        Ok(edit)
+    }
+    pub fn clear_admission_cache(&mut self){self.retained.clear();}
+    pub fn retained_regions(&self)->usize{self.retained.len()}
+    fn retain_region(&mut self,key:[[i128;2];2],fields:&[Option<C>],
+        generations:&[u64],code:Option<[u8;3]>){
+        if !self.retained.contains_key(&key)&&
+            self.retained.len()>=self.cache_slots/self.sources.len().max(1){return}
+        let fields=fields.iter().zip(generations).map(|(f,&g)|f.map(|z|(g,z))).collect();
+        self.retained.insert(key,RetainedSpectralRegion{fields,code:code.map(|c|(self.revision,c))});
     }
     pub fn replace_diffuse(&mut self,diffuse:Vec<EnergyInterval>)->R<()>{
         if diffuse.len()!=Cie1931Samples::BINS{return Err("spectral diffuse extent")}
         if diffuse==self.diffuse{return Ok(())}
         let generation=self.diffuse_generation.checked_add(1).ok_or("spectral diffuse generation")?;
-        self.diffuse=diffuse;self.diffuse_generation=generation;Ok(())
+        let revision=self.revision.checked_add(1).ok_or("spectral receiver revision")?;
+        self.diffuse=diffuse;self.diffuse_generation=generation;self.revision=revision;Ok(())
     }
     fn admit_fields(&self,fields:&[Option<C>])->R<Option<[u8;3]>>{
         // Missing contributions are never interpreted as zero.
@@ -760,7 +785,8 @@ impl SpectralReceiver{
     /// fields first, then an inexpensive uncertainty proxy. After each
     /// refresh test the terminal code and stop if sufficient. All unused
     /// fields retain their enclosing parent priors. No stale priors cross
-    /// an edit: only the underlying revision-safe field plans persist.
+    /// an edit: per-source generation checks retain only unchanged
+    /// fields, while complete colour stamps require the whole scene revision.
     pub fn acquire(&mut self,domain:[I;2],max_regions:usize,fields_per_region:usize,
         support_per_field:usize,summaries_per_field:usize)->R<SpectralReceiverReceipt>{
         if max_regions==0||max_regions>1_000_000||fields_per_region>4096||
@@ -778,9 +804,29 @@ impl SpectralReceiver{
         let mut nodes=vec![(empty(domain),None::<[usize;2]>)];
         let mut pending=vec![(0usize,vec![None::<C>;self.sources.len()])];
         let mut w=SpectralReceiverWork::default();
+        let generations:Vec<u64>=self.sources.iter().map(|s|s.frontier.generation()).collect();
         while let Some((id,mut fields))=pending.pop(){
             let region=nodes[id].0.domain;w.regions+=1;
+            let key=region.map(I::endpoints);
             w.parent_enclosures+=fields.iter().filter(|v|v.is_some()).count();
+            if let Some(retained)=self.retained.get(&key){
+                if let Some((revision,code))=retained.code{
+                    if revision==self.revision{
+                        nodes[id].0.code=Some(code);w.admission_cache_hits+=1;continue
+                    }
+                }
+                for (i,f) in retained.fields.iter().enumerate(){
+                    if let Some((g,z))=*f{
+                        if g==generations[i]{
+                            fields[i]=Some(match fields[i]{
+                                Some(old)=>intersect_same_field(old,z)?,
+                                None=>z,
+                            });
+                            w.retained_field_hits+=1;
+                        }
+                    }
+                }
+            }
             w.observer_tests+=1;
             let mut code=self.admit_fields(&fields)?;
             if code.is_none(){
@@ -818,6 +864,7 @@ impl SpectralReceiver{
                 }
             }
             nodes[id].0.code=code;
+            self.retain_region(key,&fields,&generations,code);
             if code.is_some(){continue}
             nodes[id].0.unresolved=Some("spectral observation unresolved");
             if nodes.len()+2<=max_regions{
@@ -833,7 +880,12 @@ impl SpectralReceiver{
             if let Some([l,r])=nodes[id].1{
                 if let (Some(x),Some(y))=(nodes[l].0.code,nodes[r].0.code){
                     if x==y{nodes[id].0.code=Some(x);nodes[id].0.unresolved=None;
-                        nodes[id].1=None;w.coarsened+=1;}
+                        nodes[id].1=None;w.coarsened+=1;
+                        let key=nodes[id].0.domain.map(I::endpoints);
+                        if let Some(parent)=self.retained.get_mut(&key){
+                            parent.code=Some((self.revision,x));
+                        }
+                    }
                 }
             }
         }
@@ -844,7 +896,7 @@ impl SpectralReceiver{
         }
         let complete=patches.iter().all(|p|p.code.is_some());
         Ok(SpectralReceiverReceipt{patches,complete,
-            source_generations:self.sources.iter().map(|s|s.frontier.generation()).collect(),
+            source_generations:generations,
             diffuse_generation:self.diffuse_generation,work:w})
     }
 }
@@ -868,11 +920,23 @@ mod sparse_tests{
         let root=[I::new(-SCALE/4,SCALE/4).unwrap(),zero()];
         let partial=scene.acquire(root,1,1,100,100).unwrap();
         assert!(!partial.complete);assert!(partial.patches[0].code.is_none());
-        let full=scene.acquire(root,1,2,100,100).unwrap();
+        let full=scene.acquire(root,1,1,100,100).unwrap();
         assert!(full.complete);assert_eq!(full.patches[0].code,Some([0;3]));
-        let repeat=scene.acquire(root,1,2,1,0).unwrap();
-        assert!(repeat.complete);assert_eq!(repeat.work.field_plan_hits,2);
+        assert_eq!(full.work.retained_field_hits,1);assert_eq!(full.work.field_attempts,1);
+        let repeat=scene.acquire(root,1,0,1,0).unwrap();
+        assert!(repeat.complete);assert_eq!(repeat.work.admission_cache_hits,1);
+        assert_eq!(repeat.work.observer_tests,0);assert_eq!(repeat.work.field_attempts,0);
         assert_eq!(repeat.work.support_visits,0);assert_eq!(repeat.work.summaries,0);
+        scene.edit_source_texel(0,0,0,Complex{re:0.001,im:0.}).unwrap();
+        let changed=scene.acquire(root,1,1,100,100).unwrap();
+        assert!(changed.complete);assert_eq!(changed.work.retained_field_hits,1);
+        assert_eq!(changed.work.field_attempts,1);assert_eq!(changed.work.admission_cache_hits,0);
+        let mut diffuse=vec![EnergyInterval::exact(0);Cie1931Samples::BINS];
+        diffuse[140]=EnergyInterval::exact(1);
+        scene.replace_diffuse(diffuse).unwrap();
+        let changed=scene.acquire(root,1,0,1,0).unwrap();
+        assert!(changed.complete);assert_eq!(changed.work.retained_field_hits,2);
+        assert_eq!(changed.work.field_attempts,0);assert_eq!(changed.work.admission_cache_hits,0);
         let v=real(one());let flipped=align_field(v,I::ratio(1,2).unwrap()).unwrap();
         assert!(flipped.re.endpoints()[0]<=-SCALE&&flipped.re.endpoints()[1]>=-SCALE);
         let wide=C{re:I::new(-SCALE,SCALE).unwrap(),im:zero()};

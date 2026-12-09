@@ -1141,3 +1141,21 @@ source checks complete coverage refusal, actual CIE black admission,
 cache replay and phase/overlap distinctions. No native execution.
 This is a restricted common-frame calibrated-input consumer, not
 automatic spectral/phase calibration or general optical geometry.
+
+
+### Revision-local spectral admission persistence
+
+SpectralReceiver retains partial field and terminal code receipts keyed
+by exact receiver-box endpoints. Each retained field carries its own
+source generation, so a source edit invalidates only that contributor's
+enclosures while unchanged contributors survive. Complete/coarsened
+code stamps require the owning scene revision, including diffuse
+changes; the observer, phase mappings and mode weights are immutable.
+A matching admitted region skips field acquisition and observer
+evaluation entirely. An unresolved region can continue from its
+previous partial field receipt. Default retained slot limit 1,000,000,
+explicitly configurable; no eviction of other owners. Source support
+plans still use their existing inverse incidence. Tests written for
+partial continuation, unchanged zero-work admission, source-local
+reopening and diffuse-only reclassification. Native not executed.
+No general geometry edit or calibration inference.
