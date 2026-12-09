@@ -1464,3 +1464,28 @@ execution; no SLR edits. The 58 root-only stops refer to full-budget
 queries (not necessarily distinct fixtures), and the 6241/8783
 node counts compare against a complete binary-tree traversal,
 not an optimized leaf-only or GPU baseline.
+
+
+## Retained active source partitions and exact endpoint continuation
+
+SurfaceSectionResident now owns bounded active source cuts keyed by
+receiver plane/rectangle and exact reflectance endpoints. Retain each
+active node's contribution, source hull and child topology, total
+endpoint sum, best same-physical-revision meet, split priority and
+hint ranking. Stable probe calls reuse the active cut without
+replaying root, old terms or validation scan; increasing cumulative
+budgets acquire only new children. Same-scene tree changes check
+active snapshots and replace changed terms exactly, including newly
+openable nodes. Physical generation changes discard old best meets;
+unchanged valid terms may be reused. Blocker edits mark old/new
+projected active pair footprints after successful scene publication.
+Dirty refresh exceeding the per-call node cap restarts at root with
+no stale physical bounds; same-revision best can survive. Smaller
+budget can reuse a previously tighter cut. Retained active slots
+independently capped by existing cache_limit; full cuts not retained
+if capacity exhausted. Counters expose replay, validation, refresh,
+restart and geometry tests. Current mutation checks scan active
+terms, and blocker invalidation scans retained cuts; no inverse
+incidence or sublinear global revision claim. Written native
+regressions for progressive replay, edits, exact blocked recovery,
+budget and release. Native unexecuted.
