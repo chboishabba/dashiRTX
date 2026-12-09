@@ -227,7 +227,8 @@ mod tests{
 
 // The existing MomentSource owns placement, immutable node identity and
 // copy-on-write edits. The bounded carrier retains only derived summaries.
-use dashi_rtx::angular_spectrum::{MomentSource,WaveSection,DirectionalFrontier,DirectionalEditWork,Complex};
+use dashi_rtx::angular_spectrum::{MomentSource,WaveSection,DirectionalFrontier,DirectionalView,DirectionalEditWork,Complex};
+use dashi_rtx::optical_chart::SourceCell;
 
 /// Enclose the exact real represented by a finite binary64 value, not
 /// an unknown physical value that was previously rounded to binary64.
@@ -267,6 +268,7 @@ type SparseKey=(usize,u8,[[i128;2];2],[[i128;2];3]);
 #[derive(Default,Debug)]
 pub struct SparseChirpWork{
     pub support_visits:usize,pub cells:usize,pub address_visits:usize,
+    pub source_splits:usize,pub point_leaves:usize,
     pub summaries:usize,pub edges:usize,pub cache_hits:usize,
     pub curvature_reductions:usize,pub stored_summaries:usize,
 }
@@ -326,58 +328,109 @@ impl SparseMemo{
         Ok(out)
     }
 }
-/// Bounded consumer of the original directional support cut. The floating
-/// frontier proposes the disjoint cover only; no floating moments or chart
-/// error are accepted as certificates. Fixed geometry and exact binary64
-/// source interpretation. The owner cannot be replaced behind the cache.
+/// Endpoint-driven bounded producer/consumer of the original immutable
+/// source grammar. Source restriction adds all nine disjoint children.
+/// No floating directional chart, row, or support cut is needed.
+/// The physical target is the finite center-sampled RS quadrature, not
+/// continuous aperture integration or a full receiver-region certificate.
 pub struct BoundedSparseFrontier{
-    frontier:DirectionalFrontier,memo:SparseMemo,
+    source:MomentSource,memo:SparseMemo,
     center:[I;2],half:[I;2],view_center:[I;2],view_half:[I;2],
     gap:I,frequency:I,tolerance:I,
 }
 impl BoundedSparseFrontier{
+    /// Compatibility path for an already constructed floating frontier.
+    /// Discard its rows; bounded acquisition does not consume its cut.
     pub fn new(frontier:DirectionalFrontier,allowance:I,cache_limit:usize)->R<Self>{
-        if allowance.endpoints()[0]<0||cache_limit>1_000_000{return Err("bounded sparse cache domain")}
         let (center,half)=frontier.root_placement();let v=frontier.view();
-        Ok(Self{center:dyadic_pair(center)?,half:dyadic_pair(half)?,
-            view_center:dyadic_pair(v.center)?,view_half:dyadic_pair(v.half)?,
-            gap:dyadic(v.gap)?,frequency:reciprocal_dyadic(v.wavelength)?,
-            tolerance:dyadic(v.tolerance)?,frontier,
+        Self::from_source(frontier.into_source(),center,half,v,allowance,cache_limit)
+    }
+    /// Direct constructor: uses the existing MomentSource, without
+    /// DirectionalFrontier::new or DirectionalResident::new.
+    pub fn from_source(source:MomentSource,center:[f64;2],half:[f64;2],
+        v:DirectionalView,allowance:I,cache_limit:usize)->R<Self>{
+        if allowance.endpoints()[0]<0||cache_limit>1_000_000{return Err("bounded sparse cache domain")}
+        let center=dyadic_pair(center)?;let half=dyadic_pair(half)?;
+        let view_center=dyadic_pair(v.center)?;let view_half=dyadic_pair(v.half)?;
+        let gap=dyadic(v.gap)?;let frequency=reciprocal_dyadic(v.wavelength)?;
+        let tolerance=dyadic(v.tolerance)?;
+        if half.iter().any(|x|x.endpoints()[0]<=0)||
+            view_half.iter().any(|x|x.endpoints()[0]<0)||
+            gap.endpoints()[0]<=0||frequency.endpoints()[0]<=0||tolerance.endpoints()[0]<=0{
+            return Err("bounded sparse geometry domain")
+        }
+        Ok(Self{center,half,view_center,view_half,gap,frequency,tolerance,source,
             memo:SparseMemo{entries:BTreeMap::new(),limit:cache_limit,allowance}})
     }
-    pub fn generation(&self)->u64{self.frontier.generation()}
+    pub fn generation(&self)->u64{self.source.generation()}
     /// Old immutable grammar-node summaries survive a placed edit.
     /// The changed ancestor IDs are new, so no stale root can be selected.
     pub fn edit_texel(&mut self,x:u32,y:u32,value:Complex)->R<DirectionalEditWork>{
         dyadic(value.re)?;dyadic(value.im)?;
-        self.frontier.edit_texel(x,y,value)
+        let edit=self.source.edit_texel(x,y,value)?;
+        Ok(DirectionalEditWork{source_nodes:edit.new_sections,
+            corrected_moments:edit.corrected_moments,..Default::default()})
     }
     pub fn clear_cache(&mut self){self.memo.entries.clear();}
+    /// Compatibility observation with a separate fixed support-work cap.
     pub fn observe(&mut self,uv:[f64;2],budget:usize)->R<(C,SparseChirpWork)>{
-        if budget==0||budget>16_000_000{return Err("bounded sparse budget")}
-        let (cells,visits)=self.frontier.source_cover(uv)?;
+        self.observe_with_budgets(uv,1_000_000,budget)
+    }
+    /// Charge chart attempts (including rejected parents) independently of
+    /// new moment summaries. A refusal never returns a partial field.
+    pub fn observe_with_budgets(&mut self,uv:[f64;2],support_budget:usize,
+        budget:usize)->R<(C,SparseChirpWork)>{
+        if budget>16_000_000||support_budget==0||support_budget>1_000_000{
+            return Err("bounded sparse budget")
+        }
+        if uv.iter().any(|x|!x.is_finite()||!(-1. ..=1.).contains(x)){
+            return Err("bounded sparse endpoint")
+        }
         let uv=dyadic_pair(uv)?;
         let point=[self.view_center[0].add(self.view_half[0].mul(uv[0])?)?,
             self.view_center[1].add(self.view_half[1].mul(uv[1])?)?];
-        let src=self.frontier.source();let span=3i128.pow(src.depth() as u32);
-        let mut w=SparseChirpWork{support_visits:visits,cells:cells.len(),..Default::default()};
+        let src=&self.source;let side=3u32.pow(src.depth() as u32);let span=side as i128;
+        let mut w=SparseChirpWork::default();
+        let mut todo=vec![SourceCell{x:0,y:0,side}];
         let mut total=C::ZERO;
-        for c in cells{
+        while let Some(c)=todo.pop(){
+            if w.support_visits>=support_budget{return Err("bounded sparse support budget")}
+            w.support_visits+=1;
             let fraction=I::ratio(c.side as i128,span)?;
             let half=[self.half[0].mul(fraction)?,self.half[1].mul(fraction)?];
             let coord=|x:u32|I::ratio(2*x as i128+c.side as i128-span,span);
             let offset=[point[0].sub(self.center[0].add(self.half[0].mul(coord(c.x)?)?)?)?,
                 point[1].sub(self.center[1].add(self.half[1].mul(coord(c.y)?)?)?)?];
-            // Recompute the physical chart at the actual root endpoint,
-            // irrespective of which proposal receiver child was selected.
-            // If this bounded chart refuses, never silently use the f64 row.
-            let chart=BoundedDirectional::new(half,[zero();2],offset,self.gap,self.frequency,self.tolerance)?;
+            // A terminal source sample is at its cell center. Zero chart
+            // extent is exact for that discrete sample; retain its area
+            // separately as the original quadrature weight.
+            let chart_half=if c.side==1{[zero();2]}else{half};
+            let chart=match BoundedDirectional::new(chart_half,[zero();2],offset,
+                self.gap,self.frequency,self.tolerance){
+                Ok(chart)=>chart,
+                Err("bounded directional geometry"|"bounded directional refinement") if c.side>1=>{
+                    // Every scheduled child requires at least one chart
+                    // attempt. Refuse before growing beyond the cap.
+                    if w.support_visits+todo.len()+9>support_budget{
+                        return Err("bounded sparse support budget")
+                    }
+                    let s=c.side/3;
+                    for y in (0..3).rev(){for x in (0..3).rev(){
+                        todo.push(SourceCell{x:c.x+x*s,y:c.y+y*s,side:s});
+                    }}
+                    w.source_splits+=1;continue
+                },
+                Err(e)=>return Err(e),
+            };
             let q=chart.query([zero();2])?;
             let (id,h,visits)=src.grammar_cell(c)?;w.address_visits+=visits;
             let m=self.memo.fold(src,id,h,q.frequency,q.quadratic,budget,&mut w)?;
             let weight=half[0].mul(half[1])?.times_integer(4)?;
             total=total.add(q.complete(m.moments,m.mass,weight,zero())?)?;
+            w.cells+=1;if c.side==1{w.point_leaves+=1;}
         }
+        debug_assert_eq!(w.cells,1+8*w.source_splits);
+        debug_assert_eq!(w.support_visits,1+9*w.source_splits);
         w.stored_summaries=self.memo.entries.len();Ok((total,w))
     }
 }
@@ -385,6 +438,31 @@ impl BoundedSparseFrontier{
 mod sparse_tests{
     use super::*;
     use dashi_rtx::angular_spectrum::{DirectionalView,WaveSection};
+    #[test]fn bounded_producer_without_float_cut(){
+        let source=MomentSource::new(&[WaveSection::Uniform(Complex{re:1.,im:0.})],0,3,0).unwrap();
+        let view=DirectionalView{center:[0.1,-0.2],half:[0.1;2],gap:1.,wavelength:0.02,tolerance:0.0001};
+        let mut b=BoundedSparseFrontier::from_source(source,[0.;2],[0.2;2],view,zero(),10000).unwrap();
+        let uv=[0.25,-0.5];
+        assert!(b.observe_with_budgets(uv,1,10000).is_err());
+        assert!(b.observe_with_budgets([1.01,0.],10000,10000).is_err());
+        let (field,w)=b.observe_with_budgets(uv,10000,10000).unwrap();
+        assert!(w.source_splits>0);assert_eq!(w.cells,1+8*w.source_splits);
+        assert_eq!(w.support_visits,1+9*w.source_splits);
+        let mut re=0.;let mut im=0.;let k=std::f64::consts::TAU/view.wavelength;
+        for y in 0..27{for x in 0..27{
+            let dx=view.center[0]+view.half[0]*uv[0]-0.2*((2.*x as f64+1.)/27.-1.);
+            let dy=view.center[1]+view.half[1]*uv[1]-0.2*((2.*y as f64+1.)/27.-1.);
+            let r=dx.hypot(dy).hypot(view.gap);let phase=k*r;
+            let a=view.gap/(std::f64::consts::TAU*r*r*r)*0.16/729.;
+            re+=a*(phase.cos()+phase*phase.sin());im+=a*(phase.sin()-phase*phase.cos());
+        }}
+        for (v,reference) in [(field.re,re),(field.im,im)]{
+            let [l,h]=v.endpoints();assert!(l as f64/SCALE as f64-1e-10<=reference);
+            assert!(reference<=h as f64/SCALE as f64+1e-10);
+        }
+        let (again,w)=b.observe_with_budgets(uv,10000,0).unwrap();
+        assert_eq!(again,field);assert_eq!(w.summaries,0);
+    }
     #[test]fn exact_dyadic_and_immutable_source_reuse(){
         assert_eq!(dyadic(0.5).unwrap().endpoints(),[SCALE/2;2]);
         assert_eq!(reciprocal_dyadic(0.5).unwrap().endpoints(),[2*SCALE;2]);

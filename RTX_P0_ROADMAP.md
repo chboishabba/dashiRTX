@@ -794,3 +794,30 @@ residuals; native compilation, pinned kernel, resident Vulkan and
 matched PBRT/RTX quality/runtime/memory. No CI, GPU, SLR or subagents.
 
 Owners: [original source grammar](native/src/angular_spectrum.rs), [bounded sparse consumer](native/integration/dashicore/src/bounded_chirp.rs), [regional admission](native/src/region_transfer.rs), [executed model](native/tests/rtx_sparse_bounded_model.py), [inspected figure](native/tests/rtx_sparse_reuse.svg).
+
+
+## Endpoint-driven bounded producer — 2026-12-09
+
+The existing BoundedSparseFrontier now has a direct MomentSource constructor;
+no DirectionalFrontier or DirectionalResident construction is required.
+Compatibility construction consumes and discards already-built floating rows.
+The pointwise query starts from the original root SourceCell, tries the Q40
+physical chart at the actual receiver endpoint and subdivides all nine
+source children on geometry/tolerance refusal. At a finite quadrature leaf
+the source sample lies at the exact cell center, so chart extent is zero
+while physical area is retained separately. Other numerical errors refuse.
+Source edits go through the original MomentSource and preserve immutable
+grammar identities. Independent caps charge attempted charts and new
+summaries; zero summary budget permits cache-only replay. No partial
+field is returned on refusal. Written regression checks complete cut
+counts, root refusal, endpoint domain, finite direct RS comparison and
+cache-only replay.
+
+Scope: pointwise finite quadrature only. MomentSource still builds legacy
+floating moment blocks; they are not used as certificates. No receiver
+region admission, persistent geometry cut, physical material acquisition
+or arbitrary precision fallback yet. No native compiler or Agda kernel
+available in this environment; native tests are source-written, not run.
+Next: grammar-only source construction/edit separation, persistent
+regional support and local envelope reuse, actual bounded material
+interaction and calibrated comparison. No CI or GPU.

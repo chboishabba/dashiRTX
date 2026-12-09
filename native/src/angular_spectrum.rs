@@ -1247,6 +1247,9 @@ impl DirectionalFrontier{
     pub fn view(&self)->DirectionalView{self.view}
     pub fn root_placement(&self)->([f64;2],[f64;2]){(self.root_center,self.root_half)}
     pub fn source(&self)->&MomentSource{&self.resident.source}
+    /// Move the original grammar into a bounded consumer without retaining
+    /// floating directional rows. New callers can pass MomentSource directly.
+    pub fn into_source(self)->MomentSource{self.resident.source}
     /// Select the original support cut without evaluating its floating
     /// charts. All source children add, exactly one receiver child is
     /// chosen. A bounded consumer may re-evaluate at the original world
