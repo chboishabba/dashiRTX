@@ -161,3 +161,15 @@ def exact_weight_fit():
     print('exact grid fit global minima',fits,'convex/mixed detector checks',observations)
 
 if __name__=='__main__':exact_weight_fit()
+
+
+def regional_power_checks():
+    rng=np.random.default_rng(3699);checks=0
+    for _ in range(500):
+        estimate=rng.normal(size=(9,4,5))+1j*rng.normal(size=(9,4,5));err=rng.uniform(0,.2,estimate.shape);phase=rng.uniform(-pi,pi,estimate.shape);truth=estimate+err*rng.random(estimate.shape)*np.exp(1j*phase)
+        w=rng.random((3,9));m=rng.random(4);diff=rng.random(9);rad=err.sum(axis=-1);amp=abs(estimate.sum(axis=-1));lo=np.maximum(0,amp-rad)**2;hi=(amp+rad)**2
+        low=w@(lo@m+diff);high=w@(hi@m+diff);actual=w@(abs(truth.sum(axis=-1))**2@m+diff)
+        assert np.all(low<=actual+1e-12) and np.all(actual<=high+1e-12);checks+=3
+    print('regional coherent/diffuse detector enclosures',checks)
+
+if __name__=='__main__':regional_power_checks()
