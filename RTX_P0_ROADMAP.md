@@ -925,3 +925,29 @@ Git blob. 2,000 refractive-index/cosine fixtures: 1,280 propagating,
 with 75-digit Decimal evaluation and one wide critical-box refusal.
 This is independent interval-model evidence, not native or
 experimentally calibrated electromagnetic transport.
+
+
+### Common-frame Jones composition and bounded coherent return
+
+BoundedJones is the same Q40 complex field carrier as BoundedInterface,
+with explicit 2x2 ordered composition, local s/p reflection/transmission,
+and bounded phase-turn rotation. Positive active rotation maps (x,y)
+to (c*x-s*y,s*x+c*y); a passive coordinate rotation uses the opposite
+angle. The producer must supply physically compatible oriented frames.
+Two final orthogonal detector components receive distinct mode IDs;
+histories of each component still sum coherently before power, and
+original ensemble weights must be duplicated. No global frame geometry
+or vector Maxwell propagation is asserted.
+
+For a supplied fixed common-frame return operator K, compute an upper
+bound q on the induced max-component complex L1 norm using row sums.
+Only q<1 admits the infinite coherent series; after steps explicit
+returns the omitted field has norm <= q*||last||/(1-q). The same
+Q40 rectangle is widened on each coordinate. Refuses noncontractive
+cases (including some physically stable operators) and arithmetic
+overflow, rather than interpreting passivity as strict contraction.
+This restricted return operator is not full multiple-scattering
+geometry discovery, roughness or a general cavity solver. Native
+source tests cover rotation, noncommuting anisotropic interface order,
+inverse rotation, coherent tail, noncontraction, distinct orthogonal
+power and same-mode cancellation. Native not executed.

@@ -147,3 +147,15 @@ these mathematical methods or CIE calibration. See [roadmap](RTX_P0_ROADMAP.md).
 The local contribution is checked Q40 enclosures and conservative
 regime refusal in the existing bounded coherent carrier, not new
 physical interface equations.
+
+
+### Coherent polarization composition and return tails
+
+Konijnenberg, Adam and Urbach, *BSc Optics*, section 4.3,
+[Creating and Manipulating Polarisation States](https://interactivetextbooks.tudelft.nl/interactive-optics/content/Chap4_Polarisation/Polarization_2022_01Clean.html):
+Jones rotations and basis transformation. Mitsuba 3 polarization
+documentation explains frame alignment for Stokes/Mueller transport;
+this implementation retains Jones complex amplitudes instead.
+The matrix geometric-series tail for a strict induced norm is
+classical Neumann series analysis. DASHI-specific integration is
+bounded acquisition and reuse in the existing coherent carrier.

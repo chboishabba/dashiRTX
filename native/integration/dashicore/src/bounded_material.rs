@@ -4,7 +4,7 @@
 //! No geometry discovery, evanescent transfer, absorption or basis rotation.
 //! Prior art: PBRT 4e, Specular Reflection and Transmission;
 //! Mitsuba 3, Polarization (including TIR relative phase).
-use dashi_native_fourier::selected_bounds::{Interval as I,ComplexBox as C,SCALE};
+use dashi_native_fourier::selected_bounds::{Interval as I,ComplexBox as C,SCALE,phase_turns};
 type R<T>=Result<T,&'static str>;
 fn zero()->I{I::exact(0)}
 fn one()->I{I::exact(SCALE)}
@@ -84,12 +84,126 @@ impl BoundedInterface{
         Ok([real(self.transmission[0]).mul(field[0])?,real(self.transmission[1]).mul(field[1])?])
     }
 }
+/// A coherent operator on two orthonormal, power-normalized field
+/// coordinates. Caller supplies physically matching frame identities.
+/// No implicit conversion between field, Stokes and radiance.
+#[derive(Clone,Copy,Debug)]
+pub struct BoundedJones{rows:[[C;2];2]}
+impl BoundedJones{
+    pub fn new(rows:[[C;2];2])->Self{Self{rows}}
+    pub fn identity()->Self{Self::diagonal([real(one());2])}
+    pub fn diagonal(d:[C;2])->Self{Self{rows:[[d[0],C::ZERO],[C::ZERO,d[1]]]}}
+    /// Positive angle maps coordinates (x,y) to (c*x-s*y,s*x+c*y).
+    /// For a passive coordinate-frame rotation by +theta use -theta.
+    pub fn rotation(turns:I)->R<Self>{
+        let z=phase_turns(turns)?;let c=real(z.re);let s=real(z.im);
+        Ok(Self{rows:[[c,real(z.im.neg()?)],[s,c]]})
+    }
+    pub fn reflection(interface:&BoundedInterface)->Self{Self::diagonal(interface.reflection())}
+    pub fn transmission(interface:&BoundedInterface)->Self{
+        Self::diagonal(interface.transmission().map(real))
+    }
+    pub fn rows(&self)->[[C;2];2]{self.rows}
+    /// Compose self then next; order is intentionally noncommutative.
+    pub fn then(self,next:Self)->R<Self>{
+        let mut rows=[[C::ZERO;2];2];
+        for i in 0..2{for j in 0..2{
+            rows[i][j]=next.rows[i][0].mul(self.rows[0][j])?
+                .add(next.rows[i][1].mul(self.rows[1][j])?)?;
+        }}
+        Ok(Self{rows})
+    }
+    pub fn apply(self,field:[C;2])->R<[C;2]>{
+        let mut out=[C::ZERO;2];
+        for i in 0..2{
+            out[i]=self.rows[i][0].mul(field[0])?.add(self.rows[i][1].mul(field[1])?)?;
+        }
+        Ok(out)
+    }
+    /// Induced max-of-component-L1 complex norm. Conservative (e.g.
+    /// some unitary rotations exceed one), not a general passivity test.
+    pub fn contraction_upper(self)->R<I>{
+        let mut q=0;
+        for row in self.rows{
+            let n=complex_l1(row[0])?.checked_add(complex_l1(row[1])?)
+                .ok_or("bounded Jones norm overflow")?;
+            q=q.max(n);
+        }
+        Ok(I::exact(q))
+    }
+    /// Fixed common-frame return operator K with strict checked norm q<1.
+    /// Enclose sum_{k>=0} K^k b after explicitly acquiring powers 0..steps.
+    /// Coherent histories add before power; no independent path energies.
+    /// This is not an automatic global scattering discovery algorithm.
+    pub fn return_sum(self,source:[C;2],steps:usize)->R<([C;2],I)>{
+        if steps>1_000_000{return Err("bounded Jones return budget")}
+        let q=self.contraction_upper()?;
+        if q.endpoints()[1]>=SCALE{return Err("bounded Jones return not contractive")}
+        let mut term=source;let mut sum=source;
+        for _ in 0..steps{
+            term=self.apply(term)?;
+            for j in 0..2{sum[j]=sum[j].add(term[j])?;}
+        }
+        let mass=I::exact(complex_l1(term[0])?.max(complex_l1(term[1])?));
+        let tail=q.mul(mass)?.quotient(one().sub(q)?)?;
+        let radius=tail.endpoints()[1];
+        for a in &mut sum{
+            *a=C{re:a.re.widen(radius)?,im:a.im.widen(radius)?};
+        }
+        Ok((sum,I::exact(radius)))
+    }
+}
+fn complex_l1(z:C)->R<i128>{
+    z.re.abs_upper()?.checked_add(z.im.abs_upper()?).ok_or("bounded Jones norm overflow")
+}
+/// Two orthogonal detector components of one coherent mode. Distinct
+/// mode IDs prevent an unphysical s/p cross term. Every history of that
+/// mode must use the SAME final detector basis, bin and IDs. Caller
+/// duplicates the original incoherent ensemble weight for these two IDs.
+pub fn polarized_endpoints(bin:usize,mode:usize,field:[C;2])
+    ->R<[dashi_rtx::operator_chart::BoundedEndpoint;2]>{
+    let first=mode.checked_mul(2).ok_or("polarized mode overflow")?;
+    let second=first.checked_add(1).ok_or("polarized mode overflow")?;
+    Ok([super::CertifiedDelayPlan::endpoint(bin,first,field[0])?,
+        super::CertifiedDelayPlan::endpoint(bin,second,field[1])?])
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
     fn contains(v:I,x:f64){
         let [l,h]=v.endpoints();let scale=SCALE as f64;
         assert!(l as f64/scale-1e-12<=x&&x<=h as f64/scale+1e-12);
+    }
+    #[test]fn rotated_interfaces_and_coherent_return(){
+        let r=BoundedJones::rotation(I::ratio(1,4).unwrap()).unwrap();
+        let field=[real(one()),C::ZERO];
+        let rotated=r.apply(field).unwrap();
+        contains(rotated[0].re,0.);contains(rotated[1].re,1.);
+        let d=BoundedJones::diagonal([real(I::ratio(1,2).unwrap()),real(I::ratio(1,4).unwrap())]);
+        let rd=r.then(d).unwrap().apply(field).unwrap();
+        let dr=d.then(r).unwrap().apply(field).unwrap();
+        contains(rd[1].re,0.25);contains(dr[1].re,0.5);
+        let inv=BoundedJones::rotation(I::ratio(-1,4).unwrap()).unwrap();
+        let back=r.then(inv).unwrap().apply(field).unwrap();
+        contains(back[0].re,1.);contains(back[1].re,0.);
+        let k=BoundedJones::diagonal([real(I::ratio(1,2).unwrap());2]);
+        let (sum,tail)=k.return_sum(field,8).unwrap();
+        contains(sum[0].re,2.);assert!(tail.endpoints()[1]<=SCALE/256+1);
+        assert!(BoundedJones::identity().return_sum(field,8).is_err());
+        let mixed=[real(one()),real(one())];
+        let ep=polarized_endpoints(0,0,mixed).unwrap();
+        use dashi_rtx::operator_chart::{SpectralObserver,EnergyInterval};
+        let o=SpectralObserver::compile(vec![vec![1]],1,&[]).unwrap();
+        let (v,den)=o.observe_bounds(&[EnergyInterval::exact(0)],&[1,1],&ep,
+            super::super::CertifiedDelayPlan::ENERGY_DEN).unwrap();
+        assert_eq!(v[0].endpoints(),(2*den,2*den));
+        // Two coherent histories of the same mode cancel componentwise.
+        let neg=[real(one().neg().unwrap());2];
+        let ep2=polarized_endpoints(0,0,neg).unwrap();
+        let (v,_)=o.observe_bounds(&[EnergyInterval::exact(0)],&[1,1],
+            &[ep[0],ep[1],ep2[0],ep2[1]],super::super::CertifiedDelayPlan::ENERGY_DEN).unwrap();
+        assert_eq!(v[0],EnergyInterval::exact(0));
     }
     #[test]fn normal_and_brewster_and_total_internal_phase(){
         let glass=I::ratio(3,2).unwrap();
