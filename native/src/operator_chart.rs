@@ -588,3 +588,209 @@ mod regional_observer_tests{
         assert!(o.observe_regional(&[],&[1.],&[v(1.)]).is_err());
     }
 }
+
+
+/// Exact nonnegative interval in explicitly declared common numerator units.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct EnergyInterval {low:u128,high:u128}
+impl EnergyInterval{
+    pub fn new(low:u128,high:u128)->Result<Self,&'static str>{
+        if low>high{return Err("energy interval order")}Ok(Self{low,high})
+    }
+    pub fn exact(x:u128)->Self{Self{low:x,high:x}}
+    pub fn endpoints(self)->(u128,u128){(self.low,self.high)}
+    fn add(self,b:Self)->Result<Self,&'static str>{
+        Self::new(spectral_add(self.low,b.low)?,spectral_add(self.high,b.high)?)
+    }
+    fn scale(self,w:u128)->Result<Self,&'static str>{
+        Self::new(spectral_mul(self.low,w)?,spectral_mul(self.high,w)?)
+    }
+}
+/// Integer complex rectangle; coordinates share one declared amplitude unit.
+/// Sum rectangles before squaring within each coherent mode.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct WaveBox{re:[i128;2],im:[i128;2]}
+impl WaveBox{
+    pub fn new(re:[i128;2],im:[i128;2])->Result<Self,&'static str>{
+        if re[0]>re[1]||im[0]>im[1]{return Err("wave interval order")}Ok(Self{re,im})
+    }
+    pub fn exact(w:crate::wave_chart::Wave)->Self{Self{re:[w.re;2],im:[w.im;2]}}
+    pub fn around(w:crate::wave_chart::Wave,radius:i128)->Result<Self,&'static str>{
+        if radius<0{return Err("wave error radius")}
+        let enclose=|x:i128|->Result<[i128;2],&'static str>{
+            Ok([x.checked_sub(radius).ok_or("wave lower overflow")?,
+                x.checked_add(radius).ok_or("wave upper overflow")?])
+        };
+        Self::new(enclose(w.re)?,enclose(w.im)?)
+    }
+    fn add(self,b:Self)->Result<Self,&'static str>{
+        let a=|x:i128,y:i128|x.checked_add(y).ok_or("wave interval overflow");
+        Self::new([a(self.re[0],b.re[0])?,a(self.re[1],b.re[1])?],
+                  [a(self.im[0],b.im[0])?,a(self.im[1],b.im[1])?])
+    }
+    pub fn power(self)->Result<EnergyInterval,&'static str>{
+        let sq=|v:[i128;2]|->Result<EnergyInterval,&'static str>{
+            let a=v[0].unsigned_abs();let b=v[1].unsigned_abs();
+            let l=if v[0]<=0&&v[1]>=0{0}else{a.min(b)};let h=a.max(b);
+            EnergyInterval::new(spectral_mul(l,l)?,spectral_mul(h,h)?)
+        };
+        sq(self.re)?.add(sq(self.im)?)
+    }
+}
+#[derive(Clone,Copy,Debug)]
+pub struct BoundedEndpoint{pub bin:usize,pub mode:usize,pub field:WaveBox}
+impl SpectralObserver{
+    /// Exact finite output enclosure. The input energy numerators and
+    /// squared wave coordinates (after integer mode weighting) must share
+    /// energy_den. No floating-point producer is implicitly certified.
+    pub fn observe_bounds(&self,diffuse:&[EnergyInterval],mode_weights:&[u128],
+        fields:&[BoundedEndpoint],energy_den:u128)
+        ->Result<(Vec<EnergyInterval>,u128),&'static str>{
+        if diffuse.len()!=self.bins||energy_den==0||mode_weights.len()>1_000_000||
+            fields.len()>1_000_000{return Err("bounded observer domain")}
+        let mut energy=diffuse.to_vec();
+        let mut sums=BTreeMap::<(usize,usize),WaveBox>::new();
+        for f in fields{
+            if f.bin>=self.bins||f.mode>=mode_weights.len(){return Err("bounded endpoint index")}
+            let a=sums.entry((f.bin,f.mode)).or_insert(WaveBox::exact(crate::wave_chart::Wave::ZERO));
+            *a=a.add(f.field)?;
+        }
+        for ((bin,mode),a) in sums{
+            energy[bin]=energy[bin].add(a.power()?.scale(mode_weights[mode])?)?;
+        }
+        let den=spectral_mul(self.denominator,energy_den)?;
+        let rows=self.rows.iter().map(|r|r.iter().zip(&energy).try_fold(EnergyInterval::exact(0),
+            |a,(&w,&b)|a.add(b.scale(w)?))).collect::<Result<Vec<_>,_>>()?;
+        Ok((rows,den))
+    }
+}
+
+/// Nearest-code, ties upward, clipped sRGB transfer. Each constant is
+/// ceil(2^40 * exact transition preimage). Generated using integer powers,
+/// not libm. Only the display transfer and explicitly declared linear RGB
+/// or D65 XYZ are covered; no HDR, adaptation or perceptual gamut mapping.
+pub const DISPLAY_SCALE:u128=1u128<<40;
+const SRGB8_CUTS:[u64;255]=[
+    166865724,500597172,834328620,1168060068,1501791515,1835522963,
+    2169254411,2502985859,2836717306,3170448754,3505573918,3858471460,
+    4231267017,4624268863,5037778375,5472090427,5927493750,6404271265,
+    6902700384,7423053285,7965597170,8530594498,9118303206,9728976909,
+    10362865087,11020213263,11701263165,12406252876,13135416980,13888986696,
+    14667190001,15470251751,16298393791,17151835062,18030791696,18935477117,
+    19866102123,20822874973,21806001468,22815685027,23852126755,24915525518,
+    26006078003,27123978785,28269420382,29442593316,30643686164,31872885612,
+    33130376504,34416341891,35730963075,37074419652,38446889558,39848549106,
+    41279573024,42740134497,44230405198,45750555325,47300753636,48881167476,
+    50491962814,52133304267,53805355135,55508277425,57242231876,59007377991,
+    60803874056,62631877170,64491543264,66383027126,68306482422,70262061718,
+    72249916501,74270197201,76323053205,78408632881,80527083595,82678551728,
+    84863182694,87081120957,89332510048,91617492577,93936210256,96288803906,
+    98675413478,101096178063,103551235906,106040724425,108564780218,111123539077,
+    113717136003,116345705217,119009380171,121708293561,124442577336,127212362714,
+    130017780185,132858959530,135736029826,138649119457,141598356125,144583866857,
+    147605778019,150664215320,153759303825,156891167961,160059931528,163265717704,
+    166508649056,169788847550,173106434552,176461530843,179854256622,183284731515,
+    186753074583,190259404325,193803838693,197386495090,201007490381,204666940902,
+    208364962459,212101670342,215877179328,219691603684,223545057180,227437653087,
+    231369504188,235340722783,239351420692,243401709263,247491699376,251621501447,
+    255791225436,260000980850,264250876750,268541021752,272871524036,277242491347,
+    281654031003,286106249896,290599254501,295133150876,299708044667,304324041115,
+    308981245059,313679760936,318419692792,323201144280,328024218669,332889018841,
+    337795647304,342744206186,347734797245,352767521871,357842481091,362959775566,
+    368119505605,373321771158,378566671827,383854306864,389184775179,394558175337,
+    399974605567,405434163764,410936947488,416483053972,422072580121,427705622518,
+    433382277425,439102640786,444866808231,450674875078,456526936334,462423086701,
+    468363420575,474348032053,480377014930,486450462707,492568468589,498731125492,
+    504938526040,511190762573,517487927144,523830111525,530217407210,536649905413,
+    543127697074,549650872860,556219523165,562833738118,569493607579,576199221143,
+    582950668144,589748037655,596591418490,603480899208,610416568112,617398513254,
+    624426822435,631501583205,638622882871,645790808491,653005446885,660266884626,
+    667575208051,674930503258,682332856109,689782352232,697279077022,704823115644,
+    712414553032,720053473892,727739962707,735474103733,743255981003,751085678330,
+    758963279307,766888867307,774862525489,782884336795,790954383954,799072749483,
+    807239515685,815454764659,823718578292,832031038266,840392226056,848802222937,
+    857261109976,865768968045,874325877811,882931919745,891587174120,900291721015,
+    909045640311,917849011698,926701914674,935604428544,944556632425,953558605245,
+    962610425745,971712172480,980863923819,990065757947,999317752869,1008619986406,
+    1017972536199,1027375479710,1036828894222,1046332856843,1055887444503,1065492733958,
+    1075148801790,1084855724407,1094613578046,
+];
+fn grid_code(x:u128)->u8{SRGB8_CUTS.partition_point(|&v|v as u128<=x) as u8}
+/// Exact floor/ceiling of clipped rational value on the Q40 display grid.
+/// Fallback long division avoids overflowing numerator*2^40.
+fn display_grid(num:u128,den:u128)->Result<(u128,u128),&'static str>{
+    if den==0{return Err("display denominator")}
+    if num>=den{return Ok((DISPLAY_SCALE,DISPLAY_SCALE))}
+    let (q,r)=if let Some(v)=num.checked_mul(DISPLAY_SCALE){(v/den,v%den)}else{
+        let mut r=num;let mut q=0u128;
+        for _ in 0..40{
+            q*=2;
+            if r>=den-r{r-=den-r;q+=1;}else{r+=r;}
+        }
+        (q,r)
+    };
+    Ok((q,q+u128::from(r!=0)))
+}
+pub fn admit_srgb_channel(x:EnergyInterval,den:u128)->Result<Option<u8>,&'static str>{
+    let lo=grid_code(display_grid(x.low,den)?.0);
+    let hi=grid_code(display_grid(x.high,den)?.1);
+    Ok(if lo==hi{Some(lo)}else{None})
+}
+pub fn admit_linear_srgb(x:[EnergyInterval;3],den:u128)->Result<Option<[u8;3]>,&'static str>{
+    let mut out=[0;3];let mut complete=true;
+    for (i,v) in x.into_iter().enumerate(){
+        match admit_srgb_channel(v,den)?{Some(code)=>out[i]=code,None=>complete=false}
+    }
+    Ok(if complete{Some(out)}else{None})
+}
+/// D65 XYZ -> clipped linear sRGB, exact rational matrix from W3C CSS
+/// Color 4 sample conversion (IEC 61966-2-1 primaries). Negative weights
+/// reverse the endpoint selection. Clipping is the chosen policy, not
+/// perceptual CSS gamut mapping. XYZ must already have D65 normalization.
+pub fn admit_xyz_srgb(x:[EnergyInterval;3],den:u128)->Result<Option<[u8;3]>,&'static str>{
+    if den==0{return Err("XYZ denominator")}
+    let matrix=[([25662i64,-12173,-3948],7918u128),
+                ([-851781,1648619,36519],878810),([705,-2585,13395],12673)];
+    let mut out=[0;3];let mut complete=true;
+    for (i,(row,d)) in matrix.into_iter().enumerate(){
+        let(mut lp,mut ln,mut hp,mut hn)=(0u128,0u128,0u128,0u128);
+        for (&w,v) in row.iter().zip(x){
+            let c=w.unsigned_abs() as u128;
+            if w>=0{lp=spectral_add(lp,spectral_mul(c,v.low)?)?;
+                hp=spectral_add(hp,spectral_mul(c,v.high)?)?;}
+            else{ln=spectral_add(ln,spectral_mul(c,v.high)?)?;
+                hn=spectral_add(hn,spectral_mul(c,v.low)?)?;}
+        }
+        let v=EnergyInterval::new(lp.saturating_sub(ln),hp.saturating_sub(hn))?;
+        match admit_srgb_channel(v,spectral_mul(den,d)?)?{
+            Some(code)=>out[i]=code,None=>complete=false
+        }
+    }
+    Ok(if complete{Some(out)}else{None})
+}
+#[cfg(test)]
+mod exact_display_tests{
+    use super::*;
+    use crate::wave_chart::Wave;
+    #[test]fn all_grid_transitions_and_overflow_safe_division(){
+        for (i,&v) in SRGB8_CUTS.iter().enumerate(){
+            let v=v as u128;
+            assert_eq!(admit_srgb_channel(EnergyInterval::exact(v-1),DISPLAY_SCALE).unwrap(),Some(i as u8));
+            assert_eq!(admit_srgb_channel(EnergyInterval::exact(v),DISPLAY_SCALE).unwrap(),Some((i+1) as u8));
+            assert_eq!(admit_srgb_channel(EnergyInterval::new(v-1,v).unwrap(),DISPLAY_SCALE).unwrap(),None);
+        }
+        assert_eq!(display_grid(u128::MAX/2,u128::MAX).unwrap(),(DISPLAY_SCALE/2-1,DISPLAY_SCALE/2));
+        assert_eq!(admit_linear_srgb([EnergyInterval::exact(0),EnergyInterval::exact(1),
+            EnergyInterval::exact(2)],1).unwrap(),Some([0,255,255]));
+        assert_eq!(admit_xyz_srgb([EnergyInterval::exact(0);3],1).unwrap(),Some([0;3]));
+    }
+    #[test]fn signed_boxes_and_passive_observer(){
+        let o=SpectralObserver::compile(vec![vec![1,2]],1,&[]).unwrap();
+        let a=WaveBox::around(Wave{re:4,im:0},1).unwrap();
+        let b=WaveBox::exact(Wave{re:-4,im:0});
+        let f=[BoundedEndpoint{bin:0,mode:0,field:a},BoundedEndpoint{bin:0,mode:0,field:b}];
+        let (v,d)=o.observe_bounds(&[EnergyInterval::exact(1),EnergyInterval::exact(2)],&[1],&f,100).unwrap();
+        assert_eq!(d,100);assert_eq!(v[0].endpoints(),(5,7));
+        assert!(WaveBox::exact(Wave{re:i128::MIN,im:0}).power().is_err());
+    }
+}
