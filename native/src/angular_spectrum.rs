@@ -679,7 +679,7 @@ mod moment_update_tests{
 pub struct DirectionalWave{
     source_phase:[f64;2],receiver_phase:[f64;2],
     prefactor:Complex,scale:f64,error:f64,
-    quadratic:bool, q:f64, u:[f64;2], source:[f64;2], receiver:[f64;2], carrier:Complex,
+    quadratic:bool, chirp:bool, chirp_phase_allowance:f64, q:f64, u:[f64;2], source:[f64;2], receiver:[f64;2], carrier:Complex,
 }
 impl DirectionalWave{
     pub fn new(source_half:[f64;2],receiver_half:[f64;2],offset:[f64;2],
@@ -716,7 +716,15 @@ impl DirectionalWave{
             (6.*a*a/b.powi(5)+1.5*a*a/b)/q+
             amp*phase+centre.re.hypot(centre.im)*(phi*phi/2.+q*a*a*a/(2.*b));
         let quadratic=first>tolerance;
-        let error=if quadratic{second}else{first};
+        let chirp=quadratic&&second>tolerance;
+        let amp_remainder=3.*a*a/b.powi(4)+a*a/b+
+            (6.*a*a/b.powi(5)+1.5*a*a/b)/q;
+        let amp_bound=centre.re.hypot(centre.im)+Complex{re:-3./q,im:2.}.re.hypot(2.)*a;
+        let chirp_error=amp_remainder+amp_bound*(q*a*a*a/(2.*b)).min(2.);
+        // Spend only half of remaining tolerance on local chirp-to-character
+        // restriction. If no slack is available, exact leaf queries remain.
+        let chirp_phase_allowance=if chirp{((tolerance-chirp_error).max(0.)/(2.*amp_bound)).min(1.)}else{0.};
+        let error=if chirp{chirp_error+amp_bound*chirp_phase_allowance}else if quadratic{second}else{first};
         if !error.is_finite()||error>tolerance{return Err("directional wave needs refinement")}
         let source_phase=std::array::from_fn(|i|-q*u[i]*(source_half[i]/r));
         let receiver_phase=std::array::from_fn(|i|q*u[i]*(receiver_half[i]/r));
@@ -724,12 +732,14 @@ impl DirectionalWave{
             return Err("directional phase range")
         }
         Ok(Self{source_phase,receiver_phase,prefactor:centre.mul(Complex::cis(q)),scale,error,
-            quadratic,q,u,source:source_half.map(|v|v/r),receiver:receiver_half.map(|v|v/r),carrier:Complex::cis(q)})
+            quadratic,chirp,chirp_phase_allowance,q,u,source:source_half.map(|v|v/r),receiver:receiver_half.map(|v|v/r),carrier:Complex::cis(q)})
     }
     pub fn kernel_model_error(&self)->f64{self.error}
     pub fn source_phase(&self)->[f64;2]{self.source_phase}
-    pub fn rank(&self)->usize{if self.quadratic{6}else{1}}
+    pub fn rank(&self)->usize{if self.chirp{3}else if self.quadratic{6}else{1}}
+    pub fn uses_chirp(&self)->bool{self.chirp}
     fn observe(self,mean:[Complex;6],l1:f64,weight:f64,uv:[f64;2])->Result<RegionalObservation,&'static str>{
+        if self.chirp{return Err("chirp needs selected source query")}
         if !RegionalWave::valid_uv(uv){return Err("directional endpoint")}
         let phase=self.receiver_phase[0]*uv[0]+self.receiver_phase[1]*uv[1];
         let value=if !self.quadratic{self.prefactor.mul(mean[0])}else{
@@ -752,6 +762,33 @@ impl DirectionalWave{
         let model_error=self.error*l1*weight*self.scale;
         if !field.finite()||!model_error.is_finite(){return Err("directional output range")}
         Ok(RegionalObservation{field,model_error,terms:self.rank()})
+    }
+}
+
+impl DirectionalWave{
+    // Retain the full quadratic exponential. For fixed receiver endpoint
+    // the cross phase is a selected Fourier frequency on the original
+    // source grammar; the source chirp is restricted by affine radix maps.
+    fn observe_chirp(self,source:&MomentSource,cell:SourceCell,l1:f64,weight:f64,
+        uv:[f64;2],budget:usize,work:&mut CharacterWork)->Result<RegionalObservation,&'static str>{
+        if !self.chirp||!RegionalWave::valid_uv(uv){return Err("chirp endpoint")}
+        let [sx,sy]=self.source;let [ux,uy]=self.u;
+        let r=[self.receiver[0]*uv[0],self.receiver[1]*uv[1]];
+        let l=ux*r[0]+uy*r[1];let v=[r[0]-ux*l,r[1]-uy*l];
+        let f=[self.source_phase[0]-self.q*sx*v[0],self.source_phase[1]-self.q*sy*v[1]];
+        // polynomial Q=[x²,xy,y²] (mixed term includes factor two).
+        let q=[self.q/2.*sx*sx*(1.-ux*ux),-self.q*sx*sy*ux*uy,self.q/2.*sy*sy*(1.-uy*uy)];
+        let (id,h)=source.locate_character_cell(cell,work)?;
+        let m=source.chirp_fold(id,h,f,q,self.chirp_phase_allowance,budget,&mut BTreeMap::new(),work)?;
+        let a=Complex{re:1./self.q,im:-1.};let b=Complex{re:-3./self.q,im:2.};
+        let value=a.add(b.scale(l)).mul(m[0])
+            .add(b.scale(-ux*sx).mul(m[1])).add(b.scale(-uy*sy).mul(m[2]));
+        let phase=self.receiver_phase[0]*uv[0]+self.receiver_phase[1]*uv[1]
+            +self.q/2.*(r[0]*r[0]+r[1]*r[1]-l*l);
+        let field=value.mul(Complex::cis(phase)).mul(self.carrier).scale(weight*self.scale);
+        let model_error=self.error*l1*weight*self.scale;
+        if !field.finite()||!model_error.is_finite(){return Err("chirp output range")}
+        Ok(RegionalObservation{field,model_error,terms:3})
     }
 }
 // Six phase-weighted moments [1,x,y,x²,xy,y²]. Translation is the same
@@ -808,6 +845,43 @@ impl MomentSource{
         let v=self.quadratic_fold(id,h,frequency,budget,&mut BTreeMap::new(),&mut w)?;
         let l1=self.blocks.get(&(id,h)).ok_or("character mass")?.l1;
         Ok((v,l1,w))
+    }
+    // Selected chirp character, with exact affine child phase and full
+    // query identity. Small remaining local curvature can use the original
+    // Fourier moment fold with an explicit uniform phase allowance.
+    fn chirp_fold(&self,id:usize,h:u8,f:[f64;2],q:[f64;3],allowance:f64,budget:usize,
+        memo:&mut BTreeMap<(usize,u8,[u64;2],[u64;3]),[Complex;3]>,
+        w:&mut CharacterWork)->Result<[Complex;3],&'static str>{
+        if !f.iter().chain(q.iter()).all(|x|x.is_finite()){return Err("chirp frequency range")}
+        // All phases evaluate to zero at a local singleton center.
+        let key=if h==0{(id,h,[0;2],[0;3])}else{(id,h,f.map(f64::to_bits),q.map(f64::to_bits))};
+        if let Some(&v)=memo.get(&key){w.cache_hits+=1;return Ok(v)}
+        if w.summaries>=budget{return Err("chirp character budget")}
+        w.summaries+=1;
+        let mut out=[Complex::default();3];
+        if h==0{
+            let WaveSection::Uniform(v)=self.nodes[id] else{return Err("chirp leaf")};
+            out[0]=v;
+        }else if q.iter().map(|x|x.abs()).sum::<f64>()<=allowance{
+            let m=self.quadratic_fold(id,h,f,budget,&mut BTreeMap::new(),w)?;
+            out=[m[0],m[1],m[2]];
+        }else{
+            let cs=match self.nodes[id]{WaveSection::Uniform(_)=>[id;9],WaveSection::Branch(cs)=>cs};
+            for (j,&child) in cs.iter().enumerate(){
+                w.edges+=1;
+                let x=((j%3) as f64-1.)*2./3.;let y=((j/3) as f64-1.)*2./3.;
+                let [a,b,c]=q;
+                let phase=f[0]*x+f[1]*y+a*x*x+b*x*y+c*y*y;
+                let next=[(f[0]+2.*a*x+b*y)/3.,(f[1]+b*x+2.*c*y)/3.];
+                let m=self.chirp_fold(child,h-1,next,q.map(|v|v/9.),allowance,budget,memo,w)?;
+                let p=Complex::cis(phase).scale(1./9.);
+                out[0]=out[0].add(p.mul(m[0]));
+                out[1]=out[1].add(p.mul(m[0].scale(x).add(m[1].scale(1./3.))));
+                out[2]=out[2].add(p.mul(m[0].scale(y).add(m[2].scale(1./3.))));
+            }
+        }
+        if !out.iter().all(|v|v.finite()){return Err("chirp character range")}
+        memo.insert(key,out);Ok(out)
     }
     fn quadratic_fold(&self,id:usize,h:u8,f:[f64;2],budget:usize,
         memo:&mut BTreeMap<(usize,u8),[Complex;6]>,w:&mut CharacterWork)->Result<[Complex;6],&'static str>{
@@ -866,6 +940,7 @@ struct DirectionalRow{chart:DirectionalWave,cell:SourceCell,mean:[Complex;6],l1:
 #[derive(Clone,Copy,Debug,Default)]
 pub struct DirectionalWork{
     pub demands:usize,pub unique_queries:usize,pub address_visits:usize,pub moment_coordinates:usize,
+    pub deferred_chirp_rows:usize,
     /// Logical coordinate counts; summaries/edges remain the existing query budget units.
     pub summary_coordinates:usize,pub edge_coordinates:usize,
     pub summaries:usize,pub edges:usize,pub cache_hits:usize,
@@ -876,6 +951,7 @@ pub struct DirectionalEditWork{
 }
 pub struct DirectionalResident{
     source:MomentSource,rows:Vec<DirectionalRow>,incidence:BTreeMap<SourceCell,Vec<usize>>,
+    query_budget:usize,
 }
 impl DirectionalResident{
     /// Construct a resident set of admitted rank-one or quadratic interactions. Failure
@@ -901,8 +977,16 @@ impl DirectionalResident{
             let offset=std::array::from_fn(|i|d.receiver_center[i]-centre[i]);
             let chart=DirectionalWave::new(half,d.receiver_half,offset,d.gap,d.wavelength,d.tolerance)?;
             let key=(c,chart.source_phase.map(f64::to_bits),chart.quadratic);
-            w.moment_coordinates+=chart.rank();
-            let (mean,l1)=if let Some(&v)=cache.get(&key){w.cache_hits+=1;v}else{
+            // Chirp frequency depends on receiver endpoint. Construction
+            // admits geometry, not the deferred endpoint acquisition cost.
+            if !chart.chirp{w.moment_coordinates+=chart.rank();}
+            let (mean,l1)=if chart.chirp{
+                let mut t=CharacterWork::default();
+                let (id,h)=source.locate_character_cell(c,&mut t)?;
+                let l=source.blocks.get(&(id,h)).ok_or("chirp mass")?.l1;
+                w.deferred_chirp_rows+=1;w.address_visits+=t.address_visits;
+                ([Complex::default();6],l)
+            }else if let Some(&v)=cache.get(&key){w.cache_hits+=1;v}else{
                 let remaining=budget.checked_sub(w.summaries).ok_or("resident budget")?;
                 let (m,l,t)=if chart.quadratic{source.quadratic_character(c,chart.source_phase,remaining)?}else{
                     let (v,l,t)=source.character(c,chart.source_phase,remaining)?;
@@ -914,17 +998,23 @@ impl DirectionalResident{
                 w.edges+=t.edges;w.cache_hits+=t.cache_hits;cache.insert(key,(m,l));(m,l)
             };
             let weight=4.*half[0]*half[1];
-            chart.observe(mean,l1,weight,[0.;2])?;
-            if !weight.is_finite()||weight<=0.{return Err("directional cell area")}
+            if !weight.is_finite()||weight<=0.||!l1.is_finite()||
+                !(chart.error*l1*weight*chart.scale).is_finite(){return Err("directional cell area")}
+            if !chart.chirp{chart.observe(mean,l1,weight,[0.;2])?;}
             incidence.entry(c).or_default().push(rows.len());
             rows.push(DirectionalRow{chart,cell:c,mean,l1,weight});
         }
-        Ok((Self{source,rows,incidence},w))
+        Ok((Self{source,rows,incidence,query_budget:budget},w))
     }
     pub fn generation(&self)->u64{self.source.generation()}
     pub fn observe(&self,row:usize,uv:[f64;2])->Result<RegionalObservation,&'static str>{
+        self.observe_with_work(row,uv,self.query_budget,&mut CharacterWork::default())
+    }
+    fn observe_with_work(&self,row:usize,uv:[f64;2],budget:usize,w:&mut CharacterWork)
+        ->Result<RegionalObservation,&'static str>{
         let r=self.rows.get(row).ok_or("directional row")?;
-        r.chart.observe(r.mean,r.l1,r.weight,uv)
+        if r.chart.chirp{r.chart.observe_chirp(&self.source,r.cell,r.l1,r.weight,uv,budget,w)}
+        else{r.chart.observe(r.mean,r.l1,r.weight,uv)}
     }
     /// Signed source edit at one placement; no phase geometry acquisition.
     /// Conservative L1 via triangle inequality (may grow over many edits);
@@ -944,11 +1034,16 @@ impl DirectionalResident{
                     let r=self.rows[i];let f=r.chart.source_phase;
                     let mut mean=r.mean;
                     let defect=Complex::cis(f[0]*uv[0]+f[1]*uv[1]).mul(delta).scale(1./count);
-                    for (v,b) in mean.iter_mut().zip(directional_basis(uv)).take(r.chart.rank()){
-                        *v=v.add(defect.scale(b));
+                    if !r.chart.chirp{
+                        for (v,b) in mean.iter_mut().zip(directional_basis(uv)).take(r.chart.rank()){
+                            *v=v.add(defect.scale(b));
+                        }
                     }
                     let l1=r.l1+delta.re.hypot(delta.im)/count;
-                    r.chart.observe(mean,l1,r.weight,[0.;2])?;
+                    if !l1.is_finite()||!(r.chart.error*l1*r.weight*r.chart.scale).is_finite(){
+                        return Err("directional edit range")
+                    }
+                    if !r.chart.chirp{r.chart.observe(mean,l1,r.weight,[0.;2])?;}
                     staged.push((i,mean,l1));
                 }
             }
@@ -1008,6 +1103,7 @@ pub struct DirectionalFrontierWork{
 #[derive(Clone,Copy,Debug)]
 pub struct DirectionalResult{
     pub observation:RegionalObservation,pub support_visits:usize,
+    pub selected_character_work:CharacterWork,
 }
 pub struct DirectionalFrontier{
     resident:DirectionalResident,tasks:Vec<DirectionalTask>,view:DirectionalView,
@@ -1082,12 +1178,13 @@ impl DirectionalFrontier{
         if !RegionalWave::valid_uv(uv){return Err("directional frontier endpoint")}
         let mut todo=vec![(0usize,uv)];let mut visits=0;let mut terms=0;
         let mut field=Complex::default();let mut error=0.;
+        let mut selected_character_work=CharacterWork::default();
         while let Some((id,uv))=todo.pop(){
             visits+=1;
             match self.tasks[id].kind{
                 DirectionalTaskKind::Pending=>return Err("unresolved directional task"),
                 DirectionalTaskKind::Row(row)=>{
-                    let v=self.resident.observe(row,uv)?;
+                    let v=self.resident.observe_with_work(row,uv,self.resident.query_budget,&mut selected_character_work)?;
                     field=field.add(v.field);error+=v.model_error;terms+=v.terms;
                 },
                 DirectionalTaskKind::Source(first)=>{
@@ -1101,7 +1198,7 @@ impl DirectionalFrontier{
             }
         }
         if !field.finite()||!error.is_finite(){return Err("directional frontier output")}
-        Ok(DirectionalResult{observation:RegionalObservation{field,model_error:error,terms},support_visits:visits})
+        Ok(DirectionalResult{observation:RegionalObservation{field,model_error:error,terms},support_visits:visits,selected_character_work})
     }
     pub fn view(&self)->DirectionalView{self.view}
 }
@@ -1155,6 +1252,37 @@ mod directional_quadratic_tests{
                 }}
                 let o=f.observe(uv).unwrap().observation;
                 assert_eq!(o.terms,6);assert!(o.field.sub(exact).power().sqrt()<=o.model_error+1e-10);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod directional_chirp_tests{
+    use super::*;
+    #[test]fn visible_root_and_budgeted_endpoint_with_edit(){
+        let h=0.001;let n=27;let v=DirectionalView{center:[10.,0.],half:[h;2],gap:10.,
+            wavelength:400e-9,tolerance:0.001};
+        let make=||MomentSource::new(&[WaveSection::Uniform(real(1.))],0,3,0).unwrap();
+        let (mut f,w)=DirectionalFrontier::new(make(),[0.;2],[h;2],v,1,10000).unwrap();
+        assert_eq!(w.pair_tests,1);assert_eq!(w.acquisition.deferred_chirp_rows,1);
+        let (tight,_)=DirectionalFrontier::new(make(),[0.;2],[h;2],v,1,1).unwrap();
+        assert!(tight.observe([0.;2]).is_err());
+        for edited in [false,true]{
+            if edited{f.edit_texel(1,2,real(-1.)).unwrap();}
+            for uv in [[0.,0.],[-1.,1.],[0.21,-0.73]]{
+                let mut exact=Complex::default();let k=TAU/v.wavelength;
+                for y in 0..n{for x in 0..n{
+                    let dx=v.center[0]+h*uv[0]-h*((2.*x as f64+1.)/n as f64-1.);
+                    let dy=h*uv[1]-h*((2.*y as f64+1.)/n as f64-1.);
+                    let r=dx.hypot(dy).hypot(v.gap);
+                    let sign=if edited&&x==1&&y==2{-1.}else{1.};
+                    exact=exact.add(Complex{re:1.,im:-k*r}.mul(Complex::cis(k*r)).scale(sign*v.gap/(TAU*r*r*r)*4.*h*h/(n*n) as f64));
+                }}
+                let o=f.observe(uv).unwrap();
+                assert!(o.selected_character_work.summaries>0);
+                assert_eq!(o.observation.terms,3);
+                assert!(o.observation.field.sub(exact).power().sqrt()<=o.observation.model_error+1e-10);
             }
         }
     }
