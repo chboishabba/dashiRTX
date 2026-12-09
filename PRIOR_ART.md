@@ -115,3 +115,21 @@ observer pullback are ordinary ordered algebra; the integration with
 existing generation-safe regional acquisition is the DASHI-specific
 construction. See [roadmap](RTX_P0_ROADMAP.md) and
 [exact independent model](native/tests/rtx_exact_display_model.py).
+
+
+## Bounded phase and nominal spectral calibration
+
+John Machin (1706), classical arctangent identity; Errett Bishop
+and Douglas Bridges, *Constructive Analysis*, Springer 1985,
+DOI 10.1007/978-3-642-61667-9; Zachary Murray, *Constructive Analysis
+in the Agda Proof Assistant*, arXiv:2205.08354. Reuse original
+Bishop Machin construction and geometric source remainder. Quadrant
+reduction, Taylor remainder, interval arithmetic and centered DFT
+phase are established methods. Existing Rayleigh–Sommerfeld and
+directional Helmholtz lineage above retained. CIE 2019, *Colour-matching
+functions of CIE 1931 standard colorimetric observer*, DOI
+10.25039/CIE.DS.xvudnb9b, official table CC BY-SA 4.0; byte-identical
+mirror recovered with official checksum. See [data attribution](native/data/README.md).
+DASHI-specific integration is selective query-indexed bounded
+physical transport and exact observer admission, not invention of
+these mathematical methods or CIE calibration. See [roadmap](RTX_P0_ROADMAP.md).
