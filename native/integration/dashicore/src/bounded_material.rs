@@ -437,30 +437,31 @@ impl SurfaceSectionResident{
     pub fn sections(&self)->&[SurfaceSection]{&self.sections}
     pub fn fields(&self)->&[I]{&self.field}
     pub fn generation(&self)->u64{self.generation}
+    fn kernel(&mut self,plane:usize,receiver:Rect,source:Rect,w:&mut SurfaceSectionWork)->R<I>{
+        let key=(plane,receiver,source);
+        if let Some(&v)=self.geometry.get(&key){w.reused_pairs+=1;return Ok(v)}
+        let blockers=self.blockers.iter().map(|&b|if plane==0{b}
+            else{Blocker{z:self.gap-b.z,rect:b.rect}}).collect();
+        let region=Region::new(receiver,source,self.gap,blockers)?;
+        let receipt=region.acquire(self.tolerance,self.max_cells)?;
+        w.acquired_pairs+=1;w.kernel_cells+=receipt.cells_evaluated;
+        w.blocker_tests+=receipt.blocker_tests;
+        let pi=I::new(3454217652357,3454217652358)?;
+        let k=I::new(receipt.bound.lo,receipt.bound.hi)?.quotient(pi)?;
+        if self.geometry.len()<self.cache_limit{self.geometry.insert(key,k);}
+        Ok(k)
+    }
     fn solve_cut(&mut self,sections:&[SurfaceSection])->R<(Vec<I>,SurfaceSectionWork)>{
         let n=sections.len();
         if n>64||sections.iter().any(|s|s.emission.endpoints()[0]<0){
             return Err("surface section capacity or emission")
         }
         let mut w=SurfaceSectionWork::default();let mut t=vec![vec![zero();n];n];
-        let pi=I::new(3454217652357,3454217652358)?;
         for (i,r) in sections.iter().enumerate(){
             passive_bound(r.reflectance)?;
             for (j,s) in sections.iter().enumerate(){
                 if r.plane==s.plane{continue}
-                let key=(r.plane,r.rect,s.rect);
-                let kernel=if let Some(&v)=self.geometry.get(&key){w.reused_pairs+=1;v}
-                else{
-                    let blockers=self.blockers.iter().map(|&b|if r.plane==0{b}
-                        else{Blocker{z:self.gap-b.z,rect:b.rect}}).collect();
-                    let region=Region::new(r.rect,s.rect,self.gap,blockers)?;
-                    let receipt=region.acquire(self.tolerance,self.max_cells)?;
-                    w.acquired_pairs+=1;w.kernel_cells+=receipt.cells_evaluated;
-                    w.blocker_tests+=receipt.blocker_tests;
-                    let k=I::new(receipt.bound.lo,receipt.bound.hi)?.quotient(pi)?;
-                    if self.geometry.len()<self.cache_limit{self.geometry.insert(key,k);}
-                    k
-                };
+                let kernel=self.kernel(r.plane,r.rect,s.rect,&mut w)?;
                 // Pointwise density transport: NO receiver/source area
                 // ratio. Region already integrates the source measure.
                 t[i][j]=kernel.mul(r.reflectance)?;
@@ -529,6 +530,35 @@ impl SurfaceSectionResident{
         let (field,w)=trial.solve_cut(&trial.sections.clone())?;trial.field=field;
         *self=trial;Ok(w)
     }
+    /// Evaluate the fixed-point equation at one hitscan point using
+    /// the already solved surface enclosures. No global block solve.
+    /// Intersect with the current leaf enclosure: both constrain the
+    /// SAME physical field. Scores only order optional later splitting.
+    pub fn probe(&mut self,plane:usize,point:[i64;2])->R<(I,Option<usize>,SurfaceSectionWork)>{
+        let prior=self.observe(plane,point)?;
+        let mut work=SurfaceSectionWork::default();
+        let sections=self.sections.clone();let mut result:Option<I>=None;
+        let mut choice:Option<(i128,usize)>=None;
+        let p=Rect{lo:point,hi:point};
+        for (i,r) in sections.iter().enumerate(){
+            if r.plane!=plane||!(0..2).all(|k|r.rect.lo[k]<=point[k]&&point[k]<=r.rect.hi[k]){continue}
+            let mut value=r.emission;
+            let [lo,hi]=self.field[i].endpoints();
+            if r.rect.split().is_some()&&choice.map_or(true,|(w,_)|hi-lo>w){choice=Some((hi-lo,i));}
+            for (j,s) in sections.iter().enumerate(){
+                if s.plane==plane{continue}
+                let term=self.kernel(plane,p,s.rect,&mut work)?.mul(r.reflectance)?.mul(self.field[j])?;
+                value=value.add(term)?;
+                let [lo,hi]=term.endpoints();
+                if s.rect.split().is_some()&&choice.map_or(true,|(w,_)|hi-lo>w){choice=Some((hi-lo,j));}
+            }
+            let value=meet_density(value,self.field[i])?;
+            result=Some(match result{None=>value,Some(a)=>{
+                let [l,h]=a.endpoints();let [m,n]=value.endpoints();I::new(l.min(m),h.max(n))?
+            }});
+        }
+        Ok((meet_density(prior,result.ok_or("surface probe cover")?)?,choice.map(|(_,i)|i),work))
+    }
     /// Pointwise field bound for a hitscan location. At shared closed
     /// boundaries hull the adjacent sections (safe for either material).
     pub fn observe(&self,plane:usize,point:[i64;2])->R<I>{
@@ -541,6 +571,78 @@ impl SurfaceSectionResident{
             }
         }
         result.ok_or("surface observation outside cover")
+    }
+}
+/// One wavelength's diffuse surface field and caller-calibrated
+/// density-to-detector energy factor, in common Q40 units. No implicit
+/// conversion of radiosity density to detector power or coherent field.
+pub struct SurfaceBand{
+    bin:usize,gain:I,surface:SurfaceSectionResident,
+}
+impl SurfaceBand{
+    pub fn new(bin:usize,gain:I,surface:SurfaceSectionResident)->R<Self>{
+        if bin>=dashi_rtx::operator_chart::Cie1931Samples::BINS||gain.endpoints()[0]<0{
+            return Err("surface band calibration")
+        }
+        Ok(Self{bin,gain,surface})
+    }
+    pub fn surface_mut(&mut self)->&mut SurfaceSectionResident{&mut self.surface}
+}
+#[derive(Default,Debug)]
+pub struct SurfaceColourWork{
+    pub observer_tests:usize,pub probes:usize,pub splits:usize,
+    pub acquired_pairs:usize,pub reused_pairs:usize,pub kernel_cells:usize,
+    pub blocker_tests:usize,pub block_products:usize,
+}
+impl SurfaceColourWork{
+    fn record(&mut self,w:SurfaceSectionWork){
+        self.acquired_pairs+=w.acquired_pairs;self.reused_pairs+=w.reused_pairs;
+        self.kernel_cells+=w.kernel_cells;self.blocker_tests+=w.blocker_tests;
+        self.block_products+=w.block_products;
+    }
+}
+/// Query a fixed hitscan point on a common physical chart. All bands
+/// supplied by caller form the complete diffuse spectral source;
+/// omitted bins are explicitly zero by this input model. Use actual
+/// CIE admission first, then local point probes, then selected section
+/// splits only if necessary. Each call has explicit probe/split caps.
+/// Spectral ranking uses calibrated width, not an optimality claim.
+pub fn acquire_surface_colour(bands:&mut [SurfaceBand],
+    observer:&dashi_rtx::operator_chart::Cie1931Observer,plane:usize,point:[i64;2],
+    max_probes:usize,max_splits:usize)->R<(Option<[u8;3]>,SurfaceColourWork)>{
+    use dashi_rtx::operator_chart::{Cie1931Samples,EnergyInterval};
+    if bands.len()>4096||max_probes>4096||max_splits>64{return Err("surface colour budget")}
+    let mut fields=bands.iter().map(|b|b.surface.observe(plane,point)).collect::<R<Vec<_>>>()?;
+    let mut choices=vec![None;bands.len()];let mut probed=vec![false;bands.len()];
+    let mut work=SurfaceColourWork::default();
+    loop{
+        let mut energy=vec![EnergyInterval::exact(0);Cie1931Samples::BINS];
+        let mut scores=Vec::with_capacity(bands.len());
+        for (b,&z) in bands.iter().zip(&fields){
+            let [l,h]=z.mul(b.gain)?.endpoints();
+            let l=u128::try_from(l).map_err(|_|"surface colour energy")?;
+            let h=u128::try_from(h).map_err(|_|"surface colour energy")?;
+            energy[b.bin]=energy[b.bin].add(EnergyInterval::new(l,h)?)?;
+            scores.push(h-l);
+        }
+        work.observer_tests+=1;
+        if let Some(code)=observer.admit_d65_srgb(&energy,&[],&[],SCALE as u128)?{
+            return Ok((Some(code),work))
+        }
+        if work.probes<max_probes{
+            if let Some(i)=(0..bands.len()).filter(|&i|!probed[i]).max_by_key(|&i|scores[i]){
+                let (z,choice,w)=bands[i].surface.probe(plane,point)?;
+                fields[i]=meet_density(fields[i],z)?;choices[i]=choice;probed[i]=true;
+                work.probes+=1;work.record(w);continue
+            }
+        }
+        if work.splits>=max_splits||work.probes>=max_probes{return Ok((None,work))}
+        let Some(i)=(0..bands.len()).filter(|&i|choices[i].is_some()).max_by_key(|&i|scores[i])
+            else{return Ok((None,work))};
+        let w=bands[i].surface.refine(choices[i].take().expect("selected split"))?;
+        work.splits+=1;work.record(w);
+        fields[i]=meet_density(fields[i],bands[i].surface.observe(plane,point)?)?;
+        probed[i]=false;
     }
 }
 impl PassiveNetwork{
@@ -740,12 +842,29 @@ mod tests{
         let [l,h]=v.endpoints();let scale=SCALE as f64;
         assert!(l as f64/scale-1e-12<=x&&x<=h as f64/scale+1e-12);
     }
+    #[test]fn actual_colour_admits_dark_surface_without_probe(){
+        use dashi_rtx::operator_chart::{Cie1931Samples,CieSupport};
+        let p=Rect{lo:[0,0],hi:[8,8]};
+        let a=SurfaceSection{plane:0,rect:p,emission:zero(),reflectance:I::ratio(1,2).unwrap()};
+        let b=SurfaceSection{plane:1,..a};
+        let (surface,_)=SurfaceSectionResident::new(a,b,16,vec![],0,1,100).unwrap();
+        let mut bands=[SurfaceBand::new(140,one(),surface).unwrap()];
+        let table=Cie1931Samples::bundled().unwrap();
+        let observer=table.compile(CieSupport::PointSamples,&[]).unwrap();
+        let (code,w)=acquire_surface_colour(&mut bands,&observer,1,[2,2],0,0).unwrap();
+        assert_eq!(code,Some([0;3]));assert_eq!(w.probes,0);assert_eq!(w.splits,0);
+    }
     #[test]fn virtualized_surface_refines_same_physical_field(){
         let p=Rect{lo:[0,0],hi:[8,8]};let half=I::ratio(1,2).unwrap();
         let a=SurfaceSection{plane:0,rect:p,emission:one(),reflectance:half};
         let b=SurfaceSection{plane:1,rect:p,emission:zero(),reflectance:half};
         let (mut s,w)=SurfaceSectionResident::new(a,b,16,vec![],0,1,1000).unwrap();
         assert_eq!(w.acquired_pairs,2);let prior=s.fields().to_vec();
+        let (probe,_,work)=s.probe(1,[2,2]).unwrap();
+        assert_eq!(work.block_products,0);
+        let [l,h]=probe.endpoints();let [m,n]=prior[1].endpoints();assert!(m<=l&&h<=n);
+        let (again,_,work)=s.probe(1,[2,2]).unwrap();assert_eq!(again,probe);
+        assert_eq!(work.acquired_pairs,0);assert!(work.reused_pairs>0);
         s.refine(0).unwrap();let w=s.refine(2).unwrap();assert_eq!(s.sections().len(),4);
         assert_eq!(s.generation(),0);assert_eq!(w.inherited_bounds,4);
         for (leaf,z) in s.sections().iter().zip(s.fields()){

@@ -1277,3 +1277,21 @@ Hitscan reads pointwise enclosure, hull at shared boundaries. Full dense
 block solve after cut change, no sublinear claim. Native written tests
 only. Remaining: certified observer-directed patch selection, coarse
 residual solve, general orientation, spectral integration and acceptance.
+
+
+### Hitscan pointwise residual observation and actual spectral admission
+
+A local probe evaluates the original fixed-point equation at the
+requested point using retained surface field enclosures and point-to-
+source Region kernel bounds. It intersects the result with the prior
+leaf enclosure, without a global block solve. Point kernels share the
+geometry-only cache and original blocker footprint invalidation.
+SurfaceBand binds a wavelength bin and explicit calibrated density-to-
+detector gain; acquire_surface_colour feeds complete bounded diffuse
+energy to the existing CIE terminal. Test the coarse prior before any
+probe, then probe unresolved bands, then split a selected surface
+section only when still needed. Scores order work, not certify it;
+actual colour admission is the certificate. Probe/split caps and
+underlying <=64-state solve cap are explicit. Caller owns common
+physical chart and complete spectral support (omitted bins are zero
+by declared model). No coherent-field conversion. Native unexecuted.
