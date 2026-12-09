@@ -227,3 +227,94 @@ mod chirp_core_tests{
         assert!(p.observe(&[off],4.*h*h,0.001,10000).is_err());
     }
 }
+
+
+use dashi_native_fourier::selected_bounds::{ComplexBox,Interval,SelectedBounds,BoundWork,unit_turn,SCALE};
+use dashi_rtx::operator_chart::{WaveBox,BoundedEndpoint};
+
+/// Exact integer delay ticks and Q40 amplitude enclosure. The tick unit
+/// and carrier cycles per tick must be declared by the physical producer.
+#[derive(Clone,Copy,Debug)]
+pub struct CertifiedDelayAtom{pub ticks:i128,pub amplitude:ComplexBox}
+pub struct CertifiedDelayPlan{
+    plan:SelectedBounds,origin:i128,step:i128,carrier_num:i128,carrier_den:i128,
+}
+impl CertifiedDelayPlan{
+    pub fn new(depth:u32,origin:i128,step:i128,carrier_num:i128,carrier_den:i128)
+        ->Result<Self,&'static str>{
+        if depth>12||origin<0||step<=0||carrier_num<=0||carrier_den<=0{
+            return Err("certified delay domain")
+        }
+        let n=3u32.pow(depth);
+        let span=step.checked_mul(n as i128).ok_or("delay span overflow")?;
+        origin.checked_add(span).ok_or("delay extent overflow")?;
+        Ok(Self{plan:SelectedBounds::new(n,&vec![3;depth as usize],false)?,
+            origin,step,carrier_num,carrier_den})
+    }
+    /// Retain exact carrier phase at the unrounded delay, round detuning
+    /// delays only, and add the explicit phase-defect radius. All products
+    /// either enclose or refuse overflow. No f64 field/error is trusted.
+    pub fn observe(&mut self,atoms:&[CertifiedDelayAtom],indices:&[i32],
+        budget:usize,root_budget:usize)->Result<(Vec<ComplexBox>,BoundWork),&'static str>{
+        let n=self.plan.plan().n as i128;let span=self.step*n;
+        let half=(n as i32-1)/2;
+        if atoms.len()>1_000_000||indices.len()>n as usize||
+            indices.iter().any(|&j|j< -half||j>half){return Err("delay query extent")}
+        let mut grid=vec![ComplexBox::ZERO;n as usize];let mut mass=0i128;
+        for a in atoms{
+            if a.ticks<self.origin||a.ticks-self.origin>span-self.step{return Err("delay outside support")}
+            let d=a.ticks-self.origin;let q=d/self.step;let r=d%self.step;
+            let j=q+i128::from(r>self.step-r);
+            let distance=(d-j*self.step).abs();
+            let phase=self.carrier_num.checked_mul(a.ticks).ok_or("carrier phase overflow")?;
+            let value=a.amplitude.mul(unit_turn(phase,self.carrier_den)?)?;
+            grid[j as usize]=grid[j as usize].add(value)?;
+            let abs=|v:Interval|->Result<i128,&'static str>{
+                let [l,h]=v.endpoints();
+                Ok(l.checked_abs().ok_or("amplitude norm overflow")?.max(h.checked_abs().ok_or("amplitude norm overflow")?))
+            };
+            let norm=abs(a.amplitude.re)?.checked_add(abs(a.amplitude.im)?).ok_or("amplitude norm overflow")?;
+            mass=mass.checked_add(norm.checked_mul(distance).ok_or("delay mass overflow")?).ok_or("delay mass overflow")?;
+        }
+        let selected:Vec<u32>=indices.iter().map(|&j|(-(j as i128)).rem_euclid(n) as u32).collect();
+        let (v,w)=self.plan.execute(&grid,&selected,budget,root_budget)?;
+        let mut out=Vec::with_capacity(v.len());
+        for (&j,a) in indices.iter().zip(v){
+            let j=j as i128;
+            // Reject nonpositive physical frequency using exact rational comparison.
+            let freq=self.carrier_num.checked_mul(span).and_then(|x|x.checked_add(j.checked_mul(self.carrier_den)?))
+                .ok_or("delay frequency overflow")?;
+            if freq<=0{return Err("delay frequency")}
+            let phase=j.checked_mul(self.origin).ok_or("delay origin phase overflow")?;
+            let value=a.mul(unit_turn(phase,span)?)?;
+            let eps=Interval::exact(6908435304716).times_integer(j.abs())?
+                .div(span)?.mul(Interval::exact(mass))?.endpoints()[1];
+            out.push(ComplexBox{re:value.re.widen(eps)?,im:value.im.widen(eps)?});
+        }
+        Ok((out,w))
+    }
+    /// Bin and mode are explicit observer identities; caller establishes
+    /// spectral sampling, mode weights and common energy normalization.
+    /// Squared Q40 amplitudes use denominator SCALE^2.
+    pub fn endpoint(bin:usize,mode:usize,field:ComplexBox)->Result<BoundedEndpoint,&'static str>{
+        Ok(BoundedEndpoint{bin,mode,field:WaveBox::new(field.re.endpoints(),field.im.endpoints())?})
+    }
+    pub const ENERGY_DEN:u128=(SCALE as u128)*(SCALE as u128);
+}
+#[cfg(test)]
+mod certified_delay_tests{
+    use super::*;
+    use dashi_rtx::operator_chart::{EnergyInterval,SpectralObserver,admit_linear_srgb};
+    #[test]fn delay_to_exact_observer_and_budget(){
+        let mut p=CertifiedDelayPlan::new(2,0,4,1,8).unwrap();
+        let a=[CertifiedDelayAtom{ticks:0,amplitude:ComplexBox{re:Interval::exact(SCALE),im:Interval::exact(0)}},
+            CertifiedDelayAtom{ticks:4,amplitude:ComplexBox{re:Interval::exact(SCALE),im:Interval::exact(0)}}];
+        let (v,_)=p.observe(&a,&[0],100,9).unwrap();
+        assert_eq!(v[0],ComplexBox::ZERO);
+        let o=SpectralObserver::compile(vec![vec![1];3],1,&[]).unwrap();
+        let (r,d)=o.observe_bounds(&[EnergyInterval::exact(0)],&[1],
+            &[CertifiedDelayPlan::endpoint(0,0,v[0]).unwrap()],CertifiedDelayPlan::ENERGY_DEN).unwrap();
+        assert_eq!(admit_linear_srgb(r.try_into().unwrap(),d).unwrap(),Some([0;3]));
+        assert!(p.observe(&a,&[0],1,9).is_err());
+    }
+}
