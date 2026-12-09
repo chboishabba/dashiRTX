@@ -1547,3 +1547,19 @@ physical receiver chart, complete source ownership, mode/phase
 identity and radiometric units; not full automatic scene coupling.
 Written native test covers coherent cancellation, no work on dark
 diffuse and isolation from standard observation cache. Unexecuted.
+
+
+### Executed independent retained-cut continuation
+
+Local native/tests/rtx_retained_cut_model.py (blob
+107fe44e077aa4b3f12731fc8787c9ed1e3d44c2) executed with exact
+integer geometry mass and source hulls: 150 fixtures x6 progressive
+budgets, 900 cold-equivalent progressive results, 9378 retained vs
+17928 cold term acquisitions, 900 stable zero-acquisition replays.
+150 same-scene narrowing queries and 1200 physical revision queries
+preserved exact finite containment; 4258 refreshed terms and 552
+budgeted restarts in those mutation cohorts. Complete source cover
+and exact active endpoint sum checked at every query. Newly openable
+unchanged-hull root exercised separately. Reference uses active scans
+even on stable calls; counts refer to term acquisition only, not
+validation or native runtime. No native or hardware execution.
