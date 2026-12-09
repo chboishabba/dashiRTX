@@ -269,6 +269,7 @@ type SparseKey=(usize,u8,[[i128;2];2],[[i128;2];3]);
 pub struct SparseChirpWork{
     pub support_visits:usize,pub cells:usize,pub address_visits:usize,
     pub source_splits:usize,pub point_leaves:usize,
+    pub plan_hits:usize,pub retained_rows:usize,pub refreshed_rows:usize,
     pub summaries:usize,pub edges:usize,pub cache_hits:usize,
     pub curvature_reductions:usize,pub stored_summaries:usize,
 }
@@ -328,13 +329,33 @@ impl SparseMemo{
         Ok(out)
     }
 }
+// All rows describe the same fixed physical endpoint and geometry.
+// The sum is an interval Minkowski sum, not a claim of reassociation
+// for rounded multiplication. Replacing a term replaces each exact
+// integer sum endpoint, never interval-subtracts the old uncertainty.
+type PlacedKey=(u32,u32,u32);
+#[derive(Clone,Copy)]
+struct EndpointRow{query:BoundedChirpQuery,weight:I,field:C}
+struct EndpointPlan{
+    endpoint:[u64;2],rows:BTreeMap<PlacedKey,EndpointRow>,
+    dirty:BTreeSet<PlacedKey>,total:C,
+}
+fn replace_sum(total:C,old:C,new:C)->R<C>{
+    let replace=|a:I,b:I,c:I|->R<I>{
+        let [al,ah]=a.endpoints();let [bl,bh]=b.endpoints();let [cl,ch]=c.endpoints();
+        let endpoint=|x:i128,y:i128,z:i128|x.checked_sub(y)
+            .and_then(|v|v.checked_add(z)).ok_or("bounded endpoint sum replacement");
+        I::new(endpoint(al,bl,cl)?,endpoint(ah,bh,ch)?)
+    };
+    Ok(C{re:replace(total.re,old.re,new.re)?,im:replace(total.im,old.im,new.im)?})
+}
 /// Endpoint-driven bounded producer/consumer of the original immutable
 /// source grammar. Source restriction adds all nine disjoint children.
 /// No floating directional chart, row, or support cut is needed.
 /// The physical target is the finite center-sampled RS quadrature, not
 /// continuous aperture integration or a full receiver-region certificate.
 pub struct BoundedSparseFrontier{
-    source:MomentSource,memo:SparseMemo,
+    source:MomentSource,memo:SparseMemo,retained:Option<EndpointPlan>,
     center:[I;2],half:[I;2],view_center:[I;2],view_half:[I;2],
     gap:I,frequency:I,tolerance:I,
 }
@@ -359,7 +380,7 @@ impl BoundedSparseFrontier{
             gap.endpoints()[0]<=0||frequency.endpoints()[0]<=0||tolerance.endpoints()[0]<=0{
             return Err("bounded sparse geometry domain")
         }
-        Ok(Self{center,half,view_center,view_half,gap,frequency,tolerance,source,
+        Ok(Self{center,half,view_center,view_half,gap,frequency,tolerance,source,retained:None,
             memo:SparseMemo{entries:BTreeMap::new(),limit:cache_limit,allowance}})
     }
     pub fn generation(&self)->u64{self.source.generation()}
@@ -367,11 +388,27 @@ impl BoundedSparseFrontier{
     /// The changed ancestor IDs are new, so no stale root can be selected.
     pub fn edit_texel(&mut self,x:u32,y:u32,value:Complex)->R<DirectionalEditWork>{
         dyadic(value.re)?;dyadic(value.im)?;
+        let mut visits=0;
+        let affected=if let Some(plan)=&self.retained{
+            let span=3u32.pow(self.source.depth() as u32);
+            if x>=span||y>=span{return Err("bounded sparse edit domain")}
+            let mut found=None;let mut side=1;
+            for _ in 0..=self.source.depth(){
+                let key=(x/side*side,y/side*side,side);visits+=1;
+                if plan.rows.contains_key(&key){found=Some(key);break}
+                side*=3;
+            }
+            Some(found.ok_or("bounded retained cover missing edit")?)
+        }else{None};
         let edit=self.source.edit_texel(x,y,value)?;
+        if edit.new_sections>0{
+            if let (Some(plan),Some(key))=(&mut self.retained,affected){plan.dirty.insert(key);}
+        }
         Ok(DirectionalEditWork{source_nodes:edit.new_sections,
-            corrected_moments:edit.corrected_moments,..Default::default()})
+            corrected_moments:edit.corrected_moments,ancestor_lookups:visits,
+            affected_rows:usize::from(edit.new_sections>0&&affected.is_some())})
     }
-    pub fn clear_cache(&mut self){self.memo.entries.clear();}
+    pub fn clear_cache(&mut self){self.memo.entries.clear();self.retained=None;}
     /// Compatibility observation with a separate fixed support-work cap.
     pub fn observe(&mut self,uv:[f64;2],budget:usize)->R<(C,SparseChirpWork)>{
         self.observe_with_budgets(uv,1_000_000,budget)
@@ -386,6 +423,32 @@ impl BoundedSparseFrontier{
         if uv.iter().any(|x|!x.is_finite()||!(-1. ..=1.).contains(x)){
             return Err("bounded sparse endpoint")
         }
+        // Canonical signed zero; all other binary64 inputs retain their
+        // original identity. Geometry is fixed for this owner.
+        let key=uv.map(|x|if x==0.{0}else{x.to_bits()});
+        if let Some(plan)=&mut self.retained{
+            if plan.endpoint==key{
+                let mut w=SparseChirpWork{plan_hits:1,retained_rows:plan.rows.len(),..Default::default()};
+                let mut total=plan.total;let mut staged=Vec::with_capacity(plan.dirty.len());
+                if plan.dirty.len()>support_budget{return Err("bounded sparse replay budget")}
+                for &k in &plan.dirty{
+                    let row=plan.rows.get(&k).ok_or("bounded missing retained row")?;
+                    let c=SourceCell{x:k.0,y:k.1,side:k.2};
+                    let (id,h,visits)=self.source.grammar_cell(c)?;w.address_visits+=visits;
+                    let m=self.memo.fold(&self.source,id,h,row.query.frequency,row.query.quadratic,budget,&mut w)?;
+                    let field=row.query.complete(m.moments,m.mass,row.weight,zero())?;
+                    total=replace_sum(total,row.field,field)?;
+                    staged.push((k,field));w.refreshed_rows+=1;w.cells+=1;
+                }
+                // A failed replay leaves the old plan and dirty set intact.
+                // No stale total is published. Immutable memo entries may survive.
+                for (k,field) in staged{
+                    plan.rows.get_mut(&k).expect("retained row").field=field;
+                }
+                plan.dirty.clear();plan.total=total;
+                w.stored_summaries=self.memo.entries.len();return Ok((total,w))
+            }
+        }
         let uv=dyadic_pair(uv)?;
         let point=[self.view_center[0].add(self.view_half[0].mul(uv[0])?)?,
             self.view_center[1].add(self.view_half[1].mul(uv[1])?)?];
@@ -393,6 +456,7 @@ impl BoundedSparseFrontier{
         let mut w=SparseChirpWork::default();
         let mut todo=vec![SourceCell{x:0,y:0,side}];
         let mut total=C::ZERO;
+        let mut rows=Some(BTreeMap::new());
         while let Some(c)=todo.pop(){
             if w.support_visits>=support_budget{return Err("bounded sparse support budget")}
             w.support_visits+=1;
@@ -426,11 +490,20 @@ impl BoundedSparseFrontier{
             let (id,h,visits)=src.grammar_cell(c)?;w.address_visits+=visits;
             let m=self.memo.fold(src,id,h,q.frequency,q.quadratic,budget,&mut w)?;
             let weight=half[0].mul(half[1])?.times_integer(4)?;
-            total=total.add(q.complete(m.moments,m.mass,weight,zero())?)?;
+            let field=q.complete(m.moments,m.mass,weight,zero())?;
+            total=total.add(field)?;
+            if let Some(r)=&mut rows{
+                if r.len()<self.memo.limit{r.insert((c.x,c.y,c.side),EndpointRow{query:q,weight,field});}
+                else{rows=None;}
+            }
             w.cells+=1;if c.side==1{w.point_leaves+=1;}
         }
         debug_assert_eq!(w.cells,1+8*w.source_splits);
         debug_assert_eq!(w.support_visits,1+9*w.source_splits);
+        if let Some(rows)=rows{
+            w.retained_rows=rows.len();
+            self.retained=Some(EndpointPlan{endpoint:key,rows,dirty:BTreeSet::new(),total});
+        }
         w.stored_summaries=self.memo.entries.len();Ok((total,w))
     }
 }
@@ -463,10 +536,14 @@ mod sparse_tests{
         }
         let (again,w)=b.observe_with_budgets(uv,10000,0).unwrap();
         assert_eq!(again,field);assert_eq!(w.summaries,0);
+        assert_eq!(w.plan_hits,1);assert_eq!(w.support_visits,0);assert_eq!(w.cells,0);
         let edit=b.edit_texel(0,0,Complex{re:2.,im:0.}).unwrap();
         assert_eq!(edit.source_nodes,4);assert_eq!(edit.corrected_moments,0);
-        let (changed,w)=b.observe_with_budgets(uv,10000,10000).unwrap();
-        assert!(w.cache_hits>0);assert_eq!(b.generation(),1);
+        assert_eq!(edit.affected_rows,1);
+        assert!(b.observe_with_budgets(uv,1,0).is_err());
+        let (changed,w)=b.observe_with_budgets(uv,1,10000).unwrap();
+        assert_eq!(w.plan_hits,1);assert_eq!(w.refreshed_rows,1);
+        assert_eq!(w.support_visits,0);assert_eq!(b.generation(),1);
         b.clear_cache();assert_eq!(b.observe_with_budgets(uv,10000,10000).unwrap().0,changed);
     }
     #[test]fn exact_dyadic_and_immutable_source_reuse(){
@@ -482,7 +559,7 @@ mod sparse_tests{
         let (a,w)=b.observe([0.;2],10000).unwrap();
         assert!(w.summaries<81*81);
         let (again,w)=b.observe([0.;2],1).unwrap();
-        assert_eq!(a,again);assert_eq!(w.summaries,0);
+        assert_eq!(a,again);assert_eq!(w.summaries,0);assert_eq!(w.support_visits,0);
         b.edit_texel(0,0,Complex{re:-1.,im:0.}).unwrap();
         let (changed,w)=b.observe([0.;2],10000).unwrap();
         assert_eq!(b.generation(),1);assert!(w.cache_hits>0);

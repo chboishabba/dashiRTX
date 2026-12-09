@@ -834,3 +834,28 @@ moment sections refuse. The bounded producer regression now starts from
 grammar-only construction and checks zero eager summaries, a depth-3
 edit of four nodes with zero floating moment corrections, retained reuse
 and identical cold bounds. Native compilation remains unexecuted.
+
+
+### Fixed-endpoint retained support and local sum replacement
+
+A bounded endpoint observation now retains one complete physical support
+plan under the owner-fixed geometry and exact binary64 endpoint key.
+The plan is capped by the caller's retention limit (separate from the
+memo entries at that same limit). An unchanged query returns its
+retained sum without chart, address, or moment acquisition. A placed
+edit finds the unique covering row through radix-3 ancestor lookups
+and marks it dirty. Multiple edits union their dirty rows. Replay
+refreshes only those rows, using the existing bounded moment memo.
+It stages all changes before publishing the new sum. For an additive
+interval sum the exact lower and upper integer endpoints can be
+replaced separately: (L-l+l', H-h+h'); interval subtraction would
+unnecessarily reintroduce the old enclosure width. Checked arithmetic
+refuses overflow. A failed replay preserves the dirty set and old
+unpublished sum. Cold reconstruction comparator clears both caches.
+
+Native regression source checks zero-work repeats, one-row reopening,
+zero-summary-budget refusal and cold equality. This is fixed endpoint
+retention, not general cross-geometry or receiver-region coarsening.
+The support cap charges new chart attempts and separately bounds dirty
+row replay; retained rows and moment summaries have separate counters.
+Native tests remain unexecuted.
