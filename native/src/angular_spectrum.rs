@@ -442,6 +442,17 @@ impl MomentSource{
     pub fn generation(&self)->u64{self.generation}
     pub fn degree(&self)->usize{self.degree}
     pub fn depth(&self)->u8{self.depth}
+    /// Read-only view of the original append-only grammar. Node IDs are
+    /// stable for the lifetime of this source, including copy-on-write edits.
+    /// An ID from another MomentSource is not an identity witness.
+    pub fn grammar_node(&self,id:usize)->Result<WaveSection,&'static str>{
+        self.nodes.get(id).copied().ok_or("wave grammar node")
+    }
+    pub fn grammar_cell(&self,cell:SourceCell)->Result<(usize,u8,usize),&'static str>{
+        let mut w=CharacterWork::default();
+        let (id,h)=self.locate_character_cell(cell,&mut w)?;
+        Ok((id,h,w.address_visits))
+    }
     /// Read local normalized moments of any aligned placed cell.
     /// No descent into its descendants. Includes mean absolute amplitude,
     /// which must not be replaced by absolute value of the signed mean.
@@ -1139,6 +1150,7 @@ pub struct DirectionalResult{
 }
 pub struct DirectionalFrontier{
     resident:DirectionalResident,tasks:Vec<DirectionalTask>,view:DirectionalView,
+    root_center:[f64;2],root_half:[f64;2],
 }
 impl DirectionalFrontier{
     pub fn new(source:MomentSource,root_center:[f64;2],root_half:[f64;2],view:DirectionalView,
@@ -1196,7 +1208,7 @@ impl DirectionalFrontier{
         w.retained_rows=demands.len();
         let (resident,acquisition)=DirectionalResident::new(source,root_center,root_half,&demands,character_budget)?;
         w.acquisition=acquisition;
-        Ok((Self{resident,tasks,view},w))
+        Ok((Self{resident,tasks,view,root_center,root_half},w))
     }
     pub fn generation(&self)->u64{self.resident.generation()}
     pub fn edit_texel(&mut self,x:u32,y:u32,value:Complex)->Result<DirectionalEditWork,&'static str>{
@@ -1233,6 +1245,34 @@ impl DirectionalFrontier{
         Ok(DirectionalResult{observation:RegionalObservation{field,model_error:error,terms},support_visits:visits,selected_character_work})
     }
     pub fn view(&self)->DirectionalView{self.view}
+    pub fn root_placement(&self)->([f64;2],[f64;2]){(self.root_center,self.root_half)}
+    pub fn source(&self)->&MomentSource{&self.resident.source}
+    /// Select the original support cut without evaluating its floating
+    /// charts. All source children add, exactly one receiver child is
+    /// chosen. A bounded consumer may re-evaluate at the original world
+    /// endpoint independently of the proposal's local receiver coordinates.
+    pub fn source_cover(&self,uv:[f64;2])->Result<(Vec<SourceCell>,usize),&'static str>{
+        if !RegionalWave::valid_uv(uv){return Err("directional frontier endpoint")}
+        let mut todo=vec![(0usize,uv)];let mut visits=0;let mut cells=Vec::new();
+        while let Some((id,uv))=todo.pop(){
+            visits+=1;
+            let t=self.tasks[id];
+            match t.kind{
+                DirectionalTaskKind::Pending=>return Err("unresolved directional task"),
+                DirectionalTaskKind::Row(_)=>cells.push(t.cell),
+                DirectionalTaskKind::Source(first)=>{
+                    for j in (0..9).rev(){todo.push((first+j,uv));}
+                },
+                DirectionalTaskKind::Receiver(first,axis)=>{
+                    let right=usize::from(uv[axis]>=0.);
+                    let mut child=uv;
+                    child[axis]=2.*uv[axis]+if right==1{-1.}else{1.};
+                    todo.push((first+right,child));
+                },
+            }
+        }
+        Ok((cells,visits))
+    }
 }
 #[cfg(test)]
 mod directional_frontier_tests{
