@@ -254,6 +254,24 @@ impl SpectralObserver {
         }
         Ok(Self{rows,denominator:den,bins:n})
     }
+    /// Compile paired lower/upper detector rows, including complete
+    /// finite learned-response residuals in reverse physical order.
+    /// The returned observers share a common exact denominator.
+    /// Exact-only compilation refuses a Certified stage.
+    pub fn compile_enclosed_stages(mut rows:Vec<Vec<EnergyInterval>>,denominator:u128,
+        chain:&[SpectralStage<'_>])->Result<(Self,Self),&'static str>{
+        let n=rows.first().ok_or("empty detector family")?.len();
+        if n==0||n>4096||rows.len()>4096||denominator==0||
+            rows.iter().any(|r|r.len()!=n){return Err("spectral observer domain")}
+        let mut den=denominator;
+        for stage in chain.iter().rev(){
+            den=spectral_mul(den,stage.denominator())?;
+            rows=rows.iter().map(|r|stage.pull_enclosed(r)).collect::<Result<Vec<_>,_>>()?;
+        }
+        let lower=rows.iter().map(|r|r.iter().map(|v|v.low).collect()).collect();
+        let upper=rows.iter().map(|r|r.iter().map(|v|v.high).collect()).collect();
+        Ok((Self{rows:lower,denominator:den,bins:n},Self{rows:upper,denominator:den,bins:n}))
+    }
     pub fn denominator(&self)->u128{self.denominator}
     pub fn rows(&self)->&[Vec<u128>]{&self.rows}
     /// Exact output numerators. No intermediate spectrum is materialized.
@@ -414,14 +432,35 @@ mod mixed_observation_tests{
 pub enum SpectralStage<'a>{
     Material(&'a SpectralMaterial),
     Mixture(&'a MaterialMixture<'a>),
+    Certified(&'a CertifiedMaterialMixture<'a>),
 }
 impl SpectralStage<'_>{
     fn denominator(&self)->u128{match self{
-        Self::Material(m)=>m.denominator(),Self::Mixture(m)=>m.denominator()
+        Self::Material(m)=>m.denominator(),Self::Mixture(m)=>m.denominator(),
+        Self::Certified(m)=>m.denominator()
     }}
     fn pull(&self,w:&[u128])->Result<Vec<u128>,&'static str>{match self{
-        Self::Material(m)=>m.pull_detector(w),Self::Mixture(m)=>m.pull_detector(w)
+        Self::Material(m)=>m.pull_detector(w),Self::Mixture(m)=>m.pull_detector(w),
+        Self::Certified(_)=>Err("certified material requires bounded observer")
     }}
+    // Positivity of every admitted reference operator gives monotonicity
+    // in the detector coordinates. Certified response uncertainty is
+    // included at EVERY stage, not just the terminal material.
+    fn pull_enclosed(&self,w:&[EnergyInterval])->Result<Vec<EnergyInterval>,&'static str>{
+        let lo:Vec<_>=w.iter().map(|v|v.low).collect();
+        let hi:Vec<_>=w.iter().map(|v|v.high).collect();
+        match self{
+            Self::Certified(m)=>{
+                let lower=m.pull_detector_bounds(&lo)?;
+                let upper=m.pull_detector_bounds(&hi)?;
+                lower.into_iter().zip(upper).map(|(l,h)|EnergyInterval::new(l.low,h.high)).collect()
+            },
+            _=>{
+                let lower=self.pull(&lo)?;let upper=self.pull(&hi)?;
+                lower.into_iter().zip(upper).map(|(l,h)|EnergyInterval::new(l,h)).collect()
+            }
+        }
+    }
 }
 
 impl SpectralMaterial {
@@ -698,6 +737,32 @@ impl<'a> CertifiedMaterialMixture<'a>{
 #[cfg(test)]
 mod material_certificate_tests{
     use super::*;
+    #[test]fn bounded_reverse_chain_retains_each_material_residual(){
+        let a=SpectralMaterial::compile(vec![2,4],vec![],vec![],10).unwrap();
+        let b=SpectralMaterial::compile(vec![6,8],vec![],vec![],10).unwrap();
+        let mix=||MaterialMixture::compile(vec![(&a,1),(&b,1)],2).unwrap();
+        let r1=[3,1,1,7].map(EnergyInterval::exact);
+        let r2=[5,1,0,4].map(EnergyInterval::exact);
+        let c1=CertifiedMaterialMixture::certify(mix(),&r1,4).unwrap();
+        let c2=CertifiedMaterialMixture::certify(mix(),&r2,4).unwrap();
+        let exact=SpectralMaterial::compile(vec![8,5],vec![],vec![],10).unwrap();
+        let chain=[SpectralStage::Certified(&c1),SpectralStage::Material(&exact),
+            SpectralStage::Certified(&c2)];
+        assert!(SpectralObserver::compile_stages(vec![vec![1,2]],1,&chain).is_err());
+        let rows=vec![vec![EnergyInterval::new(1,2).unwrap(),EnergyInterval::exact(2)]];
+        let (lo,hi)=SpectralObserver::compile_enclosed_stages(rows,1,&chain).unwrap();
+        assert_eq!(lo.denominator(),4000);assert_eq!(hi.denominator(),4000);
+        let x=[3,5];let y=[3*x[0]+x[1],x[0]+7*x[1]];
+        let z=[8*y[0],5*y[1]];
+        let t=[5*z[0]+z[1],4*z[1]];
+        // Reference matrices have denominator 10; decoded mixtures
+        // contribute one extra factor of 2 per stage to the receipt.
+        for w in [1,2]{
+            let actual=4*(w*t[0]+2*t[1]);
+            assert!(lo.observe(&x).unwrap()[0]<=actual);
+            assert!(actual<=hi.observe(&x).unwrap()[0]);
+        }
+    }
     #[test]fn finite_reference_residual_binds_unseen_entries(){
         let a=SpectralMaterial::compile(vec![20,40],vec![],vec![],100).unwrap();
         let b=SpectralMaterial::compile(vec![60,80],vec![],vec![],100).unwrap();
@@ -1074,7 +1139,7 @@ impl Cie1931Samples{
     }
     pub fn compile(&self,support:CieSupport,chain:&[SpectralStage<'_>])
       ->Result<Cie1931Observer,&'static str>{
-        let mut lo=vec![Vec::new();3];let mut hi=lo.clone();
+        let mut rows=vec![Vec::new();3];
         for (j,row) in self.rows.iter().enumerate(){
             for i in 0..Self::BINS{
                 let mut v=row[i];
@@ -1084,11 +1149,11 @@ impl Cie1931Samples{
                         v=EnergyInterval::new(v.low.min(w.low),v.high.max(w.high))?;
                     }
                 }
-                lo[j].push(v.low);hi[j].push(v.high);
+                rows[j].push(v);
             }
         }
-        Ok(Cie1931Observer{lower:SpectralObserver::compile_stages(lo,DISPLAY_SCALE,chain)?,
-            upper:SpectralObserver::compile_stages(hi,DISPLAY_SCALE,chain)?})
+        let (lower,upper)=SpectralObserver::compile_enclosed_stages(rows,DISPLAY_SCALE,chain)?;
+        Ok(Cie1931Observer{lower,upper})
     }
 }
 pub struct Cie1931Observer{lower:SpectralObserver,upper:SpectralObserver}

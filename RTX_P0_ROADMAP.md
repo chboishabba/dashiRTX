@@ -1009,3 +1009,22 @@ persistent revision-local admission tree and cannot infer a physical
 classifier from an arbitrary callback. Native regression source covers
 budget refusal, coarsening, cache-only replay, changed classifier and
 local edit reopening. No native execution.
+
+
+### Bounded reverse detector chain and original CIE terminal
+
+SpectralStage now admits CertifiedMaterialMixture as a bounded stage.
+Exact-only compilation refuses that variant rather than silently using
+the learned nominal response. The paired lower/upper observer rows
+pull through ALL stages in reverse physical order; for a certified
+stage, its column residual bounds are applied to both detector ends.
+The reference operators are nonnegative, so the lower detector is
+monotone below every actual detector and the upper detector above it.
+All original exact material/mixture stages reuse their existing pull.
+The original Cie1931Samples::compile now uses this bounded row path
+and still publishes via the existing Q40 XYZ/sRGB terminal. No
+replacement CIE or material representation. Written native tests
+exercise two uncertain stages with an exact material between them,
+interval detector coefficients and refusal of an exact-only path.
+Denominator overflow refuses; no intermediate rounded material chain
+or continuous angular response claim. Native not executed.
