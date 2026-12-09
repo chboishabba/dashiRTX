@@ -143,6 +143,18 @@ impl BoundedJones{
         if tail{out=out.then(first)?;work+=1;}
         Ok((out,work))
     }
+    /// Homogeneous geometric optical path in the original geometry unit.
+    /// The exact rational squared length already includes every omitted
+    /// reflected leg. No per-leg phase accumulation is performed.
+    /// cycles_per_unit must include the physical length unit and index.
+    pub fn mirror_run_with_phase(run:&dashi_rtx::optical_chart::MirrorRun,
+        first:Self,second:Self,cycles_per_unit:I)->R<(Self,usize)>{
+        if cycles_per_unit.endpoints()[0]<=0{return Err("mirror run frequency")}
+        let length=I::ratio(run.length_squared_num,run.length_squared_den)?.sqrt()?;
+        let phase=phase_turns(length.mul(cycles_per_unit)?)?;
+        let (j,w)=Self::mirror_run(run,first,second)?;
+        Ok((j.then(Self::diagonal([phase;2]))?,w+1))
+    }
     /// Direct enclosure of (I-K)^(-1)b by the complex 2x2 adjugate.
     /// A determinant rectangle whose norm-square cannot exclude zero
     /// refuses. Algebraic inverse alone does not imply a convergent
@@ -218,6 +230,85 @@ fn complex_div(a:C,b:C)->R<C>{
 fn complex_l1(z:C)->R<i128>{
     z.re.abs_upper()?.checked_add(z.im.abs_upper()?).ok_or("bounded Jones norm overflow")
 }
+/// Restricted two-patch diffuse secondary-source state. Real nonnegative
+/// integrated energy in explicit common units, NOT a Jones field or RGB
+/// amplitude. Rows are receiving patches, columns outgoing patches.
+/// T includes geometric coupling and material response. The column-sum
+/// test assumes equal energy units (not arbitrary radiance samples).
+/// Strict row norm is an additional conservative convergence gate.
+#[derive(Clone,Copy,Debug)]
+pub struct PassivePair{rows:[[I;2];2]}
+impl PassivePair{
+    pub fn new(rows:[[I;2];2])->R<Self>{
+        if rows.iter().flatten().any(|v|v.endpoints()[0]<0){
+            return Err("negative secondary source coupling")
+        }
+        for j in 0..2{
+            if rows[0][j].add(rows[1][j])?.endpoints()[1]>SCALE{
+                return Err("nonpassive secondary source coupling")
+            }
+        }
+        for row in rows{
+            if row[0].add(row[1])?.endpoints()[1]>=SCALE{
+                return Err("secondary source contraction unresolved")
+            }
+        }
+        Ok(Self{rows})
+    }
+    fn operator(self)->BoundedJones{BoundedJones::new(self.rows.map(|r|r.map(real)))}
+    pub fn solve(self,emission:[I;2])->R<[I;2]>{
+        if emission.iter().any(|v|v.endpoints()[0]<0){return Err("negative emission")}
+        let out=self.operator().solve_return(emission.map(real))?;
+        let mut v=[zero();2];
+        for j in 0..2{
+            // Positive inverse via convergent nonnegative series.
+            v[j]=I::new(out[j].re.endpoints()[0].max(0),out[j].re.endpoints()[1])?;
+        }
+        Ok(v)
+    }
+}
+/// Retained direct solution for two secondary emitters. Edits use the
+/// exact signed residual equation, not a new illumination bake. An old
+/// interval is not a point solution: its midpoint is used as a new
+/// candidate, and the full new residual includes the old uncertainty.
+/// This makes the result safe even after repeated rounded edits.
+pub struct PassivePairResident{
+    coupling:PassivePair,emission:[I;2],field:[I;2],generation:u64,
+}
+impl PassivePairResident{
+    pub fn new(coupling:PassivePair,emission:[I;2])->R<Self>{
+        let field=coupling.solve(emission)?;
+        Ok(Self{coupling,emission,field,generation:0})
+    }
+    pub fn field(&self)->[I;2]{self.field}
+    pub fn generation(&self)->u64{self.generation}
+    pub fn edit(&mut self,coupling:PassivePair,emission:[I;2])->R<[I;2]>{
+        if emission.iter().any(|v|v.endpoints()[0]<0){return Err("negative emission")}
+        if coupling.rows==self.coupling.rows&&emission==self.emission{return Ok(self.field)}
+        let generation=self.generation.checked_add(1).ok_or("secondary source generation")?;
+        let mut x=[C::ZERO;2];
+        for j in 0..2{
+            let [l,h]=self.field[j].endpoints();
+            let mid=l.checked_add(h.checked_sub(l).ok_or("secondary source midpoint")?/2)
+                .ok_or("secondary source midpoint")?;
+            x[j]=real(I::exact(mid));
+        }
+        let op=coupling.operator();
+        let kx=op.apply(x)?;
+        let rho=[complex_sub(real(emission[0]).add(kx[0])?,x[0])?,
+            complex_sub(real(emission[1]).add(kx[1])?,x[1])?];
+        // Solve only the signed correction (I-T') delta = rho.
+        let delta=op.solve_return(rho)?;
+        let mut next=[zero();2];
+        for j in 0..2{
+            let z=x[j].add(delta[j])?.re;
+            next[j]=I::new(z.endpoints()[0].max(0),z.endpoints()[1])?;
+        }
+        self.coupling=coupling;self.emission=emission;self.field=next;self.generation=generation;
+        Ok(next)
+    }
+}
+
 /// Two orthogonal detector components of one coherent mode. Distinct
 /// mode IDs prevent an unphysical s/p cross term. Every history of that
 /// mode must use the SAME final detector basis, bin and IDs. Caller
@@ -236,6 +327,25 @@ mod tests{
     fn contains(v:I,x:f64){
         let [l,h]=v.endpoints();let scale=SCALE as f64;
         assert!(l as f64/scale-1e-12<=x&&x<=h as f64/scale+1e-12);
+    }
+    #[test]fn retained_secondary_source_delta(){
+        let half=I::ratio(1,2).unwrap();
+        let t=PassivePair::new([[zero(),half],[half,zero()]]).unwrap();
+        let mut resident=PassivePairResident::new(t,[one(),zero()]).unwrap();
+        let old=resident.field();contains(old[0],4./3.);contains(old[1],2./3.);
+        // Turning off the source does not leave a red glow.
+        let out=resident.edit(t,[zero(),zero()]).unwrap();
+        contains(out[0],0.);contains(out[1],0.);assert_eq!(resident.generation(),1);
+        // Remove one directed transfer (occlusion) and restore emission.
+        let blocked=PassivePair::new([[zero(),half],[zero(),zero()]]).unwrap();
+        let out=resident.edit(blocked,[one(),zero()]).unwrap();
+        contains(out[0],1.);contains(out[1],0.);
+        assert_eq!(resident.edit(blocked,[one(),zero()]).unwrap(),out);
+        assert_eq!(resident.generation(),2);
+        let before=resident.field();
+        assert!(resident.edit(blocked,[one().neg().unwrap(),zero()]).is_err());
+        assert_eq!(resident.field(),before);assert_eq!(resident.generation(),2);
+        assert!(PassivePair::new([[one(),zero()],[zero(),zero()]]).is_err());
     }
     #[test]fn direct_return_and_binary_power(){
         let k=BoundedJones::diagonal([real(I::ratio(1,2).unwrap());2]);

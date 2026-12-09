@@ -1079,3 +1079,29 @@ The physical phase, frame and material invariance remain supplied
 premises. Native tests written, not executed. Next: physical phase
 from compressed length, exact oriented frame binding, secondary-source
 residual transport, phase-aligned sections and concrete CIE admission.
+
+
+### Direct path phase and two-patch secondary source residual
+
+The compressed MirrorRun's exact rational squared length now enters
+the existing Q40 phase-turn producer as one homogeneous path length.
+The caller supplies cycles per original geometry unit (including
+refractive index); Jones wall responses include the necessary basis
+transport but must not duplicate propagation phase. No phase is
+computed per omitted leg. Q40 range/refusal remains explicit.
+
+PassivePair and PassivePairResident are a restricted two-patch real
+nonnegative energy consumer of the existing bounded linear solve.
+No RGB/amplitude substitution: common integrated energy units and
+positive transport coefficients, column passivity and strict row
+contraction are checked. Outgoing fields solve X=E+TX. On emission
+or coupling edits, choose a fixed midpoint candidate of the previous
+enclosure and solve the complete signed new residual
+(I-T') delta = E'+T' x-x. This includes any old approximation error.
+Commit generation only after the new enclosure succeeds; unchanged
+edits replay the old enclosure. Source-written tests cover bounce
+coupling, source off, occlusion/reopening, cold analytic values and
+atomic refusal. This is not general scene geometry or a performance
+claim: two-patch direct solve has constant cost either way. General
+sparse surface graph acquisition, retained operator factorization,
+observer-selective residual updates, and physical calibration remain.
