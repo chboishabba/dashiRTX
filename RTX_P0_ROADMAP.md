@@ -986,3 +986,26 @@ Written tests cover two simultaneous region plans, two row reopenings,
 unchanged hits, release and cold equality. Native unexecuted.
 Adaptive receiver subdivision and observation coarsening are next;
 no physical geometry edit or general visibility claim.
+
+
+### Bounded receiver restriction, admission and coarsening
+
+The same BoundedSparseFrontier now constructs an adaptive receiver cut
+on exact closed Q40 boxes. Each region first requests its uniform
+pointwise field enclosure. A caller-supplied sound fixed observation
+classifier may admit the region; otherwise split its longest receiver
+axis at an exact grid midpoint. Source children still ADD; receiver
+children represent alternative domains and are never added. Every
+pending region is represented in the final cover, including unresolved
+leaves and numerical refusals. Region count and full per-attempt support
+and summary reservations bound work, including failed attempts. The
+reported actual counters count successful acquisitions only.
+Equal admitted sibling codes coarsen to the parent with the hull of
+their field enclosures; no assertion that interval reassociation gives
+equal field boxes. Retained source-row plans persist across calls and
+edits, whereas observation classification is rerun, so a changed
+display policy cannot reuse an old code. The cut itself is not yet a
+persistent revision-local admission tree and cannot infer a physical
+classifier from an arbitrary callback. Native regression source covers
+budget refusal, coarsening, cache-only replay, changed classifier and
+local edit reopening. No native execution.

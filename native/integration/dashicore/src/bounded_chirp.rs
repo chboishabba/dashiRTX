@@ -558,10 +558,145 @@ impl BoundedSparseFrontier{
         w.stored_summaries=self.memo.entries.len();Ok((total,w))
     }
 }
+/// Complete receiver partition receipt. A field box encloses every
+/// point of its domain. An admitted value is meaningful only under the
+/// caller's fixed, sound pointwise observation classifier.
+#[derive(Clone,Copy,Debug)]
+pub struct BoundedReceiverPatch<T>{
+    pub domain:[I;2],pub field:Option<C>,pub admitted:Option<T>,
+    pub refusal:Option<&'static str>,
+}
+#[derive(Default,Debug)]
+pub struct ReceiverCutWork{
+    pub attempts:usize,pub receiver_splits:usize,pub coarsened:usize,
+    pub failed_acquisitions:usize,pub cached_demands:usize,
+    /// Full per-attempt reservations, including failed attempts; these
+    /// bound charged chart/replay and new-summary work without treating
+    /// an error as a free attempt. Successful work is reported separately.
+    pub support_reserved:usize,pub summaries_reserved:usize,
+    pub support_visits:usize,pub refreshed_rows:usize,pub summaries:usize,
+}
+#[derive(Debug)]
+pub struct BoundedReceiverCut<T>{
+    pub patches:Vec<BoundedReceiverPatch<T>>,pub complete:bool,
+    pub source_generation:u64,pub work:ReceiverCutWork,
+}
+fn split_receiver(domain:[I;2])->R<Option<[[I;2];2]>>{
+    let widths=domain.map(|x|{let [l,h]=x.endpoints();h-l});
+    let axis=usize::from(widths[1]>widths[0]);
+    if widths[axis]<=1{return Ok(None)}
+    let [l,h]=domain[axis].endpoints();let m=l+(h-l)/2;
+    let mut left=domain;let mut right=domain;
+    left[axis]=I::new(l,m)?;right[axis]=I::new(m,h)?;
+    Ok(Some([left,right]))
+}
+fn hull_field(a:C,b:C)->R<C>{
+    let hull=|a:I,b:I|->R<I>{
+        let [l,h]=a.endpoints();let [k,j]=b.endpoints();
+        I::new(l.min(k),h.max(j))
+    };
+    Ok(C{re:hull(a.re,b.re)?,im:hull(a.im,b.im)?})
+}
+impl BoundedSparseFrontier{
+    /// Coarse-first receiver acquisition. Source restriction is additive;
+    /// receiver restriction is an alternative observation domain, never
+    /// an additive field. Return a COMPLETE cover including explicit
+    /// unresolved leaves. The callback must be a sound, fixed pointwise
+    /// classifier, not an average or a stateful revision-dependent code.
+    /// Equal admitted child codes permit publication of the parent code
+    /// even if the parent's original field box was too broad.
+    /// Physical field plans survive across calls; classifier results do
+    /// not, so display/calibration changes cannot reuse a stale code.
+    pub fn acquire_receiver_cut<T:Copy+Eq>(
+        &mut self,domain:[I;2],max_regions:usize,support_per_region:usize,
+        summaries_per_region:usize,
+        mut admit:impl FnMut([I;2],C)->R<Option<T>>,
+    )->R<BoundedReceiverCut<T>>{
+        if max_regions==0||max_regions>1_000_000||support_per_region==0||
+            support_per_region>1_000_000||summaries_per_region>16_000_000||
+            domain.iter().any(|x|x.endpoints()[0]< -SCALE||x.endpoints()[1]>SCALE){
+            return Err("bounded receiver cut domain")
+        }
+        // Validate reservation arithmetic even if the actual cut stops early.
+        max_regions.checked_mul(support_per_region).ok_or("receiver support budget")?;
+        max_regions.checked_mul(summaries_per_region).ok_or("receiver summary budget")?;
+        let empty=|domain|BoundedReceiverPatch{domain,field:None,admitted:None,refusal:None};
+        let mut nodes=vec![(empty(domain),None::<[usize;2]>)];
+        let mut pending=vec![0usize];let mut w=ReceiverCutWork::default();
+        while let Some(id)=pending.pop(){
+            let region=nodes[id].0.domain;w.attempts+=1;
+            w.support_reserved+=support_per_region;w.summaries_reserved+=summaries_per_region;
+            match self.observe_region(region,support_per_region,summaries_per_region){
+                Ok((field,work))=>{
+                    w.cached_demands+=work.plan_hits;w.support_visits+=work.support_visits;
+                    w.refreshed_rows+=work.refreshed_rows;w.summaries+=work.summaries;
+                    nodes[id].0.field=Some(field);nodes[id].0.admitted=admit(region,field)?;
+                    if nodes[id].0.admitted.is_some(){continue}
+                    nodes[id].0.refusal=Some("receiver observation unresolved");
+                },
+                Err(e)=>{w.failed_acquisitions+=1;nodes[id].0.refusal=Some(e);}
+            }
+            if nodes.len()+2<=max_regions{
+                if let Some([left,right])=split_receiver(region)?{
+                    let first=nodes.len();nodes[id].1=Some([first,first+1]);
+                    nodes.push((empty(left),None));nodes.push((empty(right),None));
+                    pending.push(first+1);pending.push(first);w.receiver_splits+=1;
+                }
+            }
+        }
+        // Bottom-up coarsening of the *observation*, not an assertion
+        // that rounded interval arithmetic produces equal field boxes.
+        for id in (0..nodes.len()).rev(){
+            if let Some([l,r])=nodes[id].1{
+                let a=nodes[l].0;let b=nodes[r].0;
+                if let (Some(x),Some(y),Some(af),Some(bf))=(a.admitted,b.admitted,a.field,b.field){
+                    if x==y{
+                        nodes[id].0.field=Some(hull_field(af,bf)?);
+                        nodes[id].0.admitted=Some(x);nodes[id].0.refusal=None;
+                        nodes[id].1=None;w.coarsened+=1;
+                    }
+                }
+            }
+        }
+        let mut patches=Vec::new();let mut publish=vec![0usize];
+        while let Some(id)=publish.pop(){
+            if let Some([l,r])=nodes[id].1{publish.push(r);publish.push(l)}
+            else{patches.push(nodes[id].0)}
+        }
+        let complete=patches.iter().all(|p|p.admitted.is_some());
+        Ok(BoundedReceiverCut{patches,complete,source_generation:self.generation(),work:w})
+    }
+}
 #[cfg(test)]
 mod sparse_tests{
     use super::*;
     use dashi_rtx::angular_spectrum::{DirectionalView,WaveSection};
+    #[test]fn adaptive_receiver_cover_and_observation_coarsening(){
+        let source=MomentSource::new_grammar(&[WaveSection::Uniform(Complex{re:1.,im:0.})],0,1).unwrap();
+        let view=DirectionalView{center:[0.1,-0.2],half:[0.01;2],gap:1.,wavelength:0.2,tolerance:0.0001};
+        let mut b=BoundedSparseFrontier::from_source(source,[0.;2],[0.01;2],view,zero(),1000).unwrap();
+        let root=[I::new(-SCALE/4,SCALE/4).unwrap(),zero()];
+        // Deliberately conservative constant observation: the value
+        // is 7 everywhere, but this policy only admits small domains.
+        let classify=|uv:[I;2],_:C|->R<Option<u8>>{
+            let [l,h]=uv[0].endpoints();Ok(if h-l<=SCALE/4{Some(7)}else{None})
+        };
+        let a=b.acquire_receiver_cut(root,1,1000,1000,classify).unwrap();
+        assert!(!a.complete);assert_eq!(a.patches.len(),1);assert!(a.patches[0].refusal.is_some());
+        let a=b.acquire_receiver_cut(root,3,1000,1000,classify).unwrap();
+        assert!(a.complete);assert_eq!(a.patches.len(),1);assert_eq!(a.patches[0].admitted,Some(7));
+        assert_eq!(a.patches[0].domain,root);
+        assert_eq!(a.work.receiver_splits,1);assert_eq!(a.work.coarsened,1);
+        let a=b.acquire_receiver_cut(root,3,1,0,classify).unwrap();
+        assert!(a.complete);assert_eq!(a.work.cached_demands,3);
+        assert_eq!(a.work.support_visits,0);assert_eq!(a.work.summaries,0);
+        // Re-evaluate a different observer rather than reuse its old code.
+        let a=b.acquire_receiver_cut(root,3,1,0,|_,_|Ok(Some(9u8))).unwrap();
+        assert_eq!(a.patches[0].admitted,Some(9));
+        let edit=b.edit_texel(0,0,Complex{re:2.,im:0.}).unwrap();assert_eq!(edit.affected_rows,3);
+        let a=b.acquire_receiver_cut(root,3,1,1000,classify).unwrap();
+        assert!(a.complete);assert_eq!(a.work.refreshed_rows,3);
+    }
     #[test]fn multiple_receiver_plans_share_inverse_incidence(){
         let source=MomentSource::new_grammar(&[WaveSection::Uniform(Complex{re:1.,im:0.})],0,2).unwrap();
         let view=DirectionalView{center:[0.1,-0.2],half:[0.01;2],gap:1.,wavelength:0.2,tolerance:0.0001};
