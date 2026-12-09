@@ -100,3 +100,18 @@ of linear algebra, Fourier or entropy. Existing NS helical/Gram donors
 preserve Waleffe attribution and their own unproved analytic gates.
 See [controlling roadmap](RTX_P0_ROADMAP.md) for executed evidence and
 remaining requirements.
+
+
+## Exact terminal display transfer
+
+IEC 61966-2-1 sRGB standard transfer and primaries; W3C CSS Color Module
+Level 4, https://www.w3.org/TR/css-color-4/#color-conversion-code,
+D65 XYZ-to-linear-sRGB rational sample matrix and standard transfer.
+DASHI specializes this established conversion to clipped nearest
+8-bit code admission on rational enclosures, with a generated Q40
+threshold table. It does not reproduce CSS perceptual gamut mapping
+or certify a monitor. The integer threshold comparison and signed
+observer pullback are ordinary ordered algebra; the integration with
+existing generation-safe regional acquisition is the DASHI-specific
+construction. See [roadmap](RTX_P0_ROADMAP.md) and
+[exact independent model](native/tests/rtx_exact_display_model.py).
