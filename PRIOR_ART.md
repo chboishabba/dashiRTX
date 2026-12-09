@@ -77,3 +77,26 @@ Original sources, distinct from DASHI extensions:
 - Goodman, *Introduction to Fourier Optics*: Fresnel chirp / angular-spectrum propagation; Engquist and Ying directional Helmholtz low rank (prior directional section). Bluestein chirp convolution is classical, e.g. https://rocm.docs.amd.com/projects/rocFFT/en/docs-6.1.0/design/bluestein.html . Interferogram Fourier transform in optical path difference versus wavenumber is classical Fourier transform spectroscopy (NIST, https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=915098). No novelty claim about the transforms themselves.
 
 DASHI integration uses existing LightTransportFibreClosure, RTXCoherentTransportExact, QueryIndexedProjectionAdequacyExact, signed residual owners, RecursiveRadixHypervoxel, TriadicDepthOneCharacters and original Fourier PR #1576 (Agda) / dashiCORE #5 (native), including selected output, conductor detail, chirp-Z/Bluestein and mixed radix. Do not conflate cyclic Z/(3^d) characters with tensor (Z/3)^d characters. No duplicated production FFT. See [controlling roadmap](RTX_P0_ROADMAP.md) for exact finite runtime and test boundaries.
+
+
+## Observer information and 369 source reuse (2026-12-09)
+
+Claude E. Shannon, *A Mathematical Theory of Communication*, Bell System Technical Journal 27 (1948), 379–423 and 623–656,
+https://doi.org/10.1002/j.1538-7305.1948.tb01338.x and
+https://doi.org/10.1002/j.1538-7305.1948.tb00917.x : source entropy and coding
+limits under declared probability and coding class, not renderer runtime.
+CIE, *CIE 1931 colour-matching functions, 2 degree observer*, CIE 018:2019
+Table 6, 1 nm, https://www.cie.co.at/datatable/cie-1931-colour-matching-functions-2-degree-observer :
+reference observer for future calibrated tristimulus integration. Test
+four-bin observer is synthetic. NeRFactor, GMS, NPRT, real-time neural
+appearance, richer materials and neural control variates source lineage
+above verified against original publication/project pages. Their specific
+trained pipelines are not reproduced. Exact response mixture fitting is a
+DASHI finite consumer, not those authors' original neural algorithm.
+Adjoint linear transport, convex passive mixtures and pruned Cooley–Tukey
+are established mathematics. DASHI contribution candidate is the
+query-indexed composition and persistent residual reopening, not invention
+of linear algebra, Fourier or entropy. Existing NS helical/Gram donors
+preserve Waleffe attribution and their own unproved analytic gates.
+See [controlling roadmap](RTX_P0_ROADMAP.md) for executed evidence and
+remaining requirements.
