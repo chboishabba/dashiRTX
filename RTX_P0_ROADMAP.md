@@ -1582,3 +1582,36 @@ with coherent grouping before power and Q40->Q80 diffuse regrid.
 No native i128, continuum, kernel or GPU qualification.
 Formal head 7f13ab56 adds retained endpoint, revision meet,
 oriented vector and mixed energy algebra in existing owners.
+
+
+## Reconciled P0 — persistent cuts, oriented acquisition, mixed observer
+
+A/B: retained complete source partitions, exact endpoint continuation,
+same-scene best meets and budgeted revision reopening are now
+source-written; finite reference receipts are committed. Active
+dependency checks after tree mutation and blocker marking still scan
+retained terms. Inverse-indexed dirty incidence and scalable cache
+eviction/compaction remain. The current virtual surface field solver
+remains restricted to two facing parallel surfaces.
+
+C: oriented separated integer orthogonal rectangular pair acquisition,
+nonparallel diffuse cosine kernels, opaque axis-aligned blocker
+enclosures, and geometry-derived dielectric incidence and s/p ray
+frames are source-written. The original passive network can consume
+bounded oriented coupling coefficients in the declared uniform-energy
+model. Arbitrarily oriented blocker/triangle scene discovery, persistent
+general oriented spatial surface-field solve, outgoing-to-next-hit
+path/frame binding, rough/angular scattering, and physical coupling
+between coherent and diffuse sources remain. Mixed-point admission
+combines diffuse sections, coherent frontier fields and optional
+compressed specular endpoints in the original energy/CIE owner,
+not yet a general closed scene solver. No measured radiometry or
+automatic spatial/phase registration.
+
+D/E: no native Rust or Agda compiler in the current environment;
+source-written tests and formal bodies are not accepted. Independent
+finite integer/Fraction/Decimal models executed and pinned; no CI,
+native i128, GPU or Vulkan execution, and no SLR edits. Formal head
+7f13ab56. Next: compile and repair original owners when local
+toolchains are available; general oriented persistent field acquisition,
+geometric path/frame closure, and resident Vulkan admission.

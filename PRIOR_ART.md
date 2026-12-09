@@ -181,3 +181,17 @@ DASHI surface/field owners with outward Q40 bounds, same-witness
 meets, explicit complete source cuts, revision receipts, and
 actual calibrated-input CIE admission. No claim to invent
 hierarchical radiosity or conservative radiosity error estimation.
+
+
+### Oriented rectangular and mixed spectral transport
+
+The front-facing Lambertian cosine-product form factor and reciprocal
+solid-angle geometry are classical radiometry/radiosity (hierarchical
+radiosity and conservative bounds above). Geometric reflection,
+Snell refraction, and s/p polarization frame conventions retain the
+PBRT and Mitsuba references above. The local integration derives
+bounds from oriented integer charts in the existing Q40 carrier,
+keeps conservative visibility refusal, and combines calibrated-input
+diffuse energy with mode-grouped coherent amplitudes at the original
+CIE observer. No invention of these physical laws, arbitrary-scene
+closure, or optical calibration claim.
