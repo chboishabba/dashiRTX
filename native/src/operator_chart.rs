@@ -511,3 +511,80 @@ mod fitted_material_tests{
         assert_eq!(tie.second_weight,0);
     }
 }
+
+
+/// Exact-real analytical energy enclosure evaluated in f64. This is NOT
+/// an outward-rounded machine enclosure or direct exact-code admission.
+#[derive(Clone,Copy,Debug)]
+pub struct AnalyticalEnergy {pub low:f64,pub high:f64}
+impl AnalyticalEnergy {
+    fn valid(&self)->bool{self.low.is_finite()&&self.high.is_finite()&&
+        self.low>=0.&&self.low<=self.high}
+    pub fn from_amplitude(field:crate::angular_spectrum::Complex,error:f64)->Result<Self,&'static str>{
+        if !field.re.is_finite()||!field.im.is_finite()||!error.is_finite()||error<0.{
+            return Err("analytical amplitude domain")
+        }
+        let a=field.re.hypot(field.im);
+        let value=Self{low:(a-error).max(0.).powi(2),high:(a+error).powi(2)};
+        if !value.valid(){return Err("analytical power range")}Ok(value)
+    }
+}
+#[derive(Clone,Copy,Debug)]
+pub struct RegionalCoherentEndpoint{
+    pub bin:usize,pub mode:usize,
+    pub observation:crate::angular_spectrum::RegionalObservation,
+}
+impl SpectralObserver{
+    /// Actual regional/chirp observer composition. Inputs share the
+    /// caller-declared energy normalization and orthogonal mode weights.
+    /// Error bounds sum before power, then detector weights are nonnegative.
+    /// Source quadrature, phase evaluation, material model error and f64
+    /// roundoff must be bounded separately before exact publication.
+    pub fn observe_regional(&self,diffuse:&[AnalyticalEnergy],mode_weights:&[f64],
+        contributions:&[RegionalCoherentEndpoint])->Result<Vec<AnalyticalEnergy>,&'static str>{
+        if diffuse.len()!=self.bins||diffuse.iter().any(|v|!v.valid())||
+            mode_weights.len()>1_000_000||contributions.len()>1_000_000||
+            mode_weights.iter().any(|v|!v.is_finite()||*v<0.){
+            return Err("regional spectral domain")
+        }
+        let mut energy=diffuse.to_vec();
+        let mut groups=BTreeMap::<(usize,usize),([f64;2],f64)>::new();
+        for c in contributions{
+            let v=c.observation;
+            if c.bin>=self.bins||c.mode>=mode_weights.len()||!v.field.re.is_finite()||
+                !v.field.im.is_finite()||!v.model_error.is_finite()||v.model_error<0.{
+                return Err("regional coherent endpoint")
+            }
+            let (a,e)=groups.entry((c.bin,c.mode)).or_insert(([0.;2],0.));
+            a[0]+=v.field.re;a[1]+=v.field.im;*e+=v.model_error;
+        }
+        for ((bin,mode),(a,e)) in groups{
+            let p=AnalyticalEnergy::from_amplitude(crate::angular_spectrum::Complex{re:a[0],im:a[1]},e)?;
+            energy[bin].low+=mode_weights[mode]*p.low;
+            energy[bin].high+=mode_weights[mode]*p.high;
+        }
+        if energy.iter().any(|v|!v.valid()){return Err("regional energy range")}
+        let den=self.denominator as f64;
+        self.rows.iter().map(|row|{
+            let mut out=AnalyticalEnergy{low:0.,high:0.};
+            for (&w,e) in row.iter().zip(&energy){
+                let w=w as f64/den;out.low+=w*e.low;out.high+=w*e.high;
+            }
+            if !out.valid(){return Err("regional observer range")}Ok(out)
+        }).collect()
+    }
+}
+#[cfg(test)]
+mod regional_observer_tests{
+    use super::*;
+    use crate::angular_spectrum::{Complex,RegionalObservation};
+    #[test]fn coherent_cancellation_envelope_then_diffuse(){
+        let o=SpectralObserver::compile(vec![vec![1,2]],1,&[]).unwrap();
+        let v=|re|RegionalCoherentEndpoint{bin:0,mode:0,
+            observation:RegionalObservation{field:Complex{re,im:0.},model_error:0.1,terms:3}};
+        let r=o.observe_regional(&[AnalyticalEnergy{low:1.,high:1.},AnalyticalEnergy{low:2.,high:2.}],
+            &[1.],&[v(1.),v(-1.)]).unwrap();
+        assert_eq!(r[0].low,5.);assert!((r[0].high-5.04).abs()<1e-12);
+        assert!(o.observe_regional(&[],&[1.],&[v(1.)]).is_err());
+    }
+}
