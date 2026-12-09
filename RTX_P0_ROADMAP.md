@@ -1028,3 +1028,29 @@ exercise two uncertain stages with an exact material between them,
 interval detector coefficients and refusal of an exact-only path.
 Denominator overflow refuses; no intermediate rounded material chain
 or continuous angular response claim. Native not executed.
+
+
+## Independent exact algebra and geometry acceptance — 2026-12-09
+
+The locally executed independent Fraction model
+native/tests/rtx_jones_receiver_chain_model.py has Git blob
+650a4ca4d8bf24b22f9734c28060afad9d7a2cc0. It checked 1,000 rational
+rotation/power/inverse identities, 500 ordered matrix compositions,
+6,000 finite coherent-return residual identities, 72,000 finite omitted
+return bounds, 500 coherent cancellations, 44,891 finite receiver
+cover memberships, 500 same-code coarsenings, 2,000 inverse-incidence
+edits over five mixed-depth source cuts, and 6,000 three-stage detector
+pullback enclosure checks. This is independent exact-rational evidence,
+not native Q40 execution, Agda acceptance, physical calibration, or
+hardware performance evidence.
+
+Formal specialist a805e8ae retains concurrent dielectric identities,
+adds JonesFrameExact, CoherentReturnExact.nextReturn and
+ReceiverObservationCoarsening in the original coherent/regional owners.
+Outstanding P0: concrete calibrated multispectral region classifier
+and persistent code admission tree, revision-local geometry and
+visibility edits for bounded coherent support, physically generated
+oriented interfaces/refraction paths and wavelength-dependent response,
+general scattering discovery and norms, calibrated radiometry,
+native compilation/tests and Agda kernel, resident Vulkan and
+matched quality/time/memory comparison. No CI, GPU or SLR changes.
