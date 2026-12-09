@@ -310,6 +310,184 @@ impl PassivePairResident{
     }
 }
 
+use dashi_rtx::wave_chart::{Layer,Wave};
+use std::collections::{BTreeMap,BTreeSet};
+/// Passive surface network on the original finite wave_chart Layer
+/// topology. Here an edge's Wave.re is an EXACT nonnegative Q40 energy
+/// coefficient, Wave.im must be zero. This is a separate physical
+/// interpretation from complex coherent amplitude; integrated energy
+/// units and the physical geometry/material acquisition are supplied.
+#[derive(Default,Debug)]
+pub struct PassiveNetworkWork{
+    pub components_solved:usize,pub incoming_edges:usize,pub outgoing_edges:usize,
+    pub changed_fields:usize,pub edited_edges:usize,pub edited_emissions:usize,
+}
+pub struct PassiveNetwork{
+    graph:Layer,emission:Vec<I>,field:Vec<I>,generation:u64,
+    incoming:Vec<Vec<usize>>,outgoing:Vec<Vec<usize>>,
+    component:Vec<usize>,members:Vec<Vec<usize>>,
+    row_sums:Vec<i128>,column_sums:Vec<i128>,
+}
+fn passive_weight(v:Wave)->R<i128>{
+    if v.im!=0||v.re<0||v.re>SCALE{return Err("passive network coefficient")}
+    Ok(v.re)
+}
+fn checked_sum(a:i128,b:i128)->R<i128>{a.checked_add(b).ok_or("passive network sum")}
+impl PassiveNetwork{
+    /// Discover strongly connected components from the fixed structural
+    /// support (including zero-weight slots). Eligible components have
+    /// at most two states, so the existing direct solver pays their
+    /// internal cycles without bounce enumeration. Larger SCCs refuse;
+    /// a general sparse block solver is not silently substituted.
+    pub fn new(graph:Layer,emission:Vec<I>)->R<(Self,PassiveNetworkWork)>{
+        let n=graph.outputs;
+        if n==0||n>4096||emission.len()!=n||graph.edges.len()>1_000_000||
+            emission.iter().any(|e|e.endpoints()[0]<0){
+            return Err("passive network domain")
+        }
+        let mut incoming=vec![Vec::new();n];let mut outgoing=incoming.clone();
+        let mut row_sums=vec![0;n];let mut column_sums=row_sums.clone();
+        for (j,e) in graph.edges.iter().enumerate(){
+            if e.from>=n||e.to>=n{return Err("passive network edge index")}
+            let w=passive_weight(e.weight)?;
+            row_sums[e.to]=checked_sum(row_sums[e.to],w)?;
+            column_sums[e.from]=checked_sum(column_sums[e.from],w)?;
+            incoming[e.to].push(j);outgoing[e.from].push(j);
+        }
+        if row_sums.iter().any(|&q|q>=SCALE)||column_sums.iter().any(|&q|q>SCALE){
+            return Err("passive network contraction or energy")
+        }
+        // Iterative Kosaraju, so deeply connected geometry cannot
+        // overflow a recursive host call stack. Structural support is
+        // fixed for this owner; topology edits require reconstruction.
+        let mut seen=vec![false;n];let mut finish=Vec::with_capacity(n);
+        for root in 0..n{
+            if seen[root]{continue}
+            let mut stack=vec![(root,false)];
+            while let Some((v,exit))=stack.pop(){
+                if exit{finish.push(v);continue}
+                if seen[v]{continue}seen[v]=true;
+                stack.push((v,true));
+                for &j in &outgoing[v]{let u=graph.edges[j].to;if !seen[u]{stack.push((u,false));}}
+            }
+        }
+        let mut component=vec![usize::MAX;n];let mut members=Vec::new();
+        for root in finish.into_iter().rev(){
+            if component[root]!=usize::MAX{continue}
+            let id=members.len();let mut group=Vec::new();let mut stack=vec![root];
+            component[root]=id;
+            while let Some(v)=stack.pop(){
+                group.push(v);if group.len()>2{return Err("passive network large return component")}
+                for &j in &incoming[v]{
+                    let u=graph.edges[j].from;
+                    if component[u]==usize::MAX{component[u]=id;stack.push(u);}
+                }
+            }
+            group.sort_unstable();members.push(group);
+        }
+        if graph.edges.iter().any(|e|component[e.from]>component[e.to]){
+            return Err("passive network component order")
+        }
+        let mut x=Self{graph,emission,field:vec![zero();n],generation:0,
+            incoming,outgoing,component,members,row_sums,column_sums};
+        let mut work=PassiveNetworkWork::default();
+        let no_edits=BTreeMap::new();let no_weights=BTreeMap::new();let no_fields=BTreeMap::new();
+        for id in 0..x.members.len(){
+            let values=x.solve_component(id,&no_edits,&no_weights,&no_fields,&mut work)?;
+            for (v,z) in values{x.field[v]=z;work.changed_fields+=1;}
+        }
+        Ok((x,work))
+    }
+    pub fn field(&self)->&[I]{&self.field}
+    pub fn generation(&self)->u64{self.generation}
+    pub fn component_count(&self)->usize{self.members.len()}
+    fn solve_component(&self,id:usize,emissions:&BTreeMap<usize,I>,
+        weights:&BTreeMap<usize,Wave>,staged:&BTreeMap<usize,I>,
+        work:&mut PassiveNetworkWork)->R<Vec<(usize,I)>>{
+        let group=&self.members[id];let mut rhs=[zero();2];let mut rows=[[zero();2];2];
+        for (i,&v) in group.iter().enumerate(){
+            rhs[i]=emissions.get(&v).copied().unwrap_or(self.emission[v]);
+            for &j in &self.incoming[v]{
+                let e=self.graph.edges[j];work.incoming_edges+=1;
+                let w=I::exact(passive_weight(weights.get(&j).copied().unwrap_or(e.weight))?);
+                if self.component[e.from]==id{
+                    let k=group.iter().position(|&u|u==e.from).ok_or("passive component member")?;
+                    rows[i][k]=rows[i][k].add(w)?;
+                }else{
+                    let z=staged.get(&e.from).copied().unwrap_or(self.field[e.from]);
+                    rhs[i]=rhs[i].add(w.mul(z)?)?;
+                }
+            }
+        }
+        let result=PassivePair::new(rows)?.solve(rhs)?;work.components_solved+=1;
+        Ok(group.iter().copied().zip(result).collect())
+    }
+    /// Existing emission and edge-slot changes only. Stage coefficient
+    /// validity, local component solves, and successor reopening before
+    /// publishing. Unaffected components retain their exact enclosures.
+    /// Equal enclosures need not reopen successors (not a claim that
+    /// the unknown physical field is exactly unchanged).
+    pub fn edit(&mut self,emissions:&[(usize,I)],weights:&[(usize,Wave)])->R<PassiveNetworkWork>{
+        let mut es=BTreeMap::new();let mut ws=BTreeMap::new();
+        for &(v,z) in emissions{
+            if v>=self.field.len()||z.endpoints()[0]<0||es.insert(v,z).is_some(){
+                return Err("passive network emission edit")
+            }
+        }
+        for &(j,z) in weights{
+            passive_weight(z)?;
+            if j>=self.graph.edges.len()||ws.insert(j,z).is_some(){
+                return Err("passive network weight edit")
+            }
+        }
+        es.retain(|v,z|*z!=self.emission[*v]);
+        ws.retain(|j,z|*z!=self.graph.edges[*j].weight);
+        let mut work=PassiveNetworkWork{edited_edges:ws.len(),edited_emissions:es.len(),..Default::default()};
+        if es.is_empty()&&ws.is_empty(){return Ok(work)}
+        let generation=self.generation.checked_add(1).ok_or("passive network generation")?;
+        let mut rows=BTreeMap::new();let mut cols=BTreeMap::new();
+        let mut dirty:BTreeSet<usize>=es.keys().map(|&v|self.component[v]).collect();
+        for (&j,&z) in &ws{
+            let e=self.graph.edges[j];let delta=z.re-e.weight.re;
+            let row=rows.entry(e.to).or_insert(self.row_sums[e.to]);
+            *row=checked_sum(*row,delta)?;
+            let col=cols.entry(e.from).or_insert(self.column_sums[e.from]);
+            *col=checked_sum(*col,delta)?;
+            dirty.insert(self.component[e.to]);
+        }
+        if rows.values().any(|&v|v<0||v>=SCALE)||cols.values().any(|&v|v<0||v>SCALE){
+            return Err("passive network contraction or energy")
+        }
+        let mut staged=BTreeMap::new();
+        while let Some(id)=dirty.pop_first(){
+            let values=self.solve_component(id,&es,&ws,&staged,&mut work)?;
+            for (v,z) in values{
+                if z==self.field[v]{continue}
+                staged.insert(v,z);work.changed_fields+=1;
+                for &j in &self.outgoing[v]{
+                    work.outgoing_edges+=1;let to=self.component[self.graph.edges[j].to];
+                    if to!=id{dirty.insert(to);}
+                }
+            }
+        }
+        for (v,z) in staged{self.field[v]=z;}
+        for (v,z) in es{self.emission[v]=z;}
+        for (j,z) in ws{self.graph.edges[j].weight=z;}
+        for (v,z) in rows{self.row_sums[v]=z;}
+        for (v,z) in cols{self.column_sums[v]=z;}
+        self.generation=generation;Ok(work)
+    }
+    /// Hitscan identifies a surface externally; this reads its already
+    /// solved outgoing energy coordinate without new bounce traversal.
+    /// Observer uses common Q40 energy units, not Q80 amplitudes.
+    pub fn surface_energy(&self,surface:usize)->R<dashi_rtx::operator_chart::EnergyInterval>{
+        let [l,h]=self.field.get(surface).ok_or("passive surface index")?.endpoints();
+        dashi_rtx::operator_chart::EnergyInterval::new(
+            u128::try_from(l).map_err(|_|"negative passive energy")?,
+            u128::try_from(h).map_err(|_|"negative passive energy")?)
+    }
+}
+
 /// Two orthogonal detector components of one coherent mode. Distinct
 /// mode IDs prevent an unphysical s/p cross term. Every history of that
 /// mode must use the SAME final detector basis, bin and IDs. Caller
@@ -328,6 +506,39 @@ mod tests{
     fn contains(v:I,x:f64){
         let [l,h]=v.endpoints();let scale=SCALE as f64;
         assert!(l as f64/scale-1e-12<=x&&x<=h as f64/scale+1e-12);
+    }
+    #[test]fn sparse_secondary_source_network_reopens_components(){
+        use dashi_rtx::wave_chart::Edge;
+        let w=|re|Wave{re,im:0};
+        let n=128;let mut edges=Vec::new();
+        for i in (0..n).step_by(2){
+            edges.push(Edge{from:i,to:i+1,weight:w(SCALE/2)});
+            edges.push(Edge{from:i+1,to:i,weight:w(SCALE/4)});
+        }
+        // Zero structural edge can be opened later without rebuilding.
+        edges.push(Edge{from:1,to:2,weight:w(0)});
+        let mut graph=Layer{outputs:n,edges};
+        let mut emission=vec![zero();n];emission[0]=one();
+        let (mut resident,work)=PassiveNetwork::new(graph.clone(),emission.clone()).unwrap();
+        assert_eq!(work.components_solved,64);assert_eq!(resident.component_count(),64);
+        contains(resident.field()[0],8./7.);contains(resident.field()[1],4./7.);
+        emission[0]=I::exact(2*SCALE);
+        let work=resident.edit(&[(0,emission[0])],&[]).unwrap();
+        // A retained structural zero may conservatively reopen its
+        // destination; no unrelated components are touched.
+        assert!(work.components_solved<=2);
+        assert_eq!(resident.field(),PassiveNetwork::new(graph.clone(),emission.clone()).unwrap().0.field());
+        let j=graph.edges.len()-1;graph.edges[j].weight=w(SCALE/8);
+        let work=resident.edit(&[],&[(j,w(SCALE/8))]).unwrap();
+        assert_eq!(work.components_solved,1);
+        assert_eq!(resident.field(),PassiveNetwork::new(graph.clone(),emission.clone()).unwrap().0.field());
+        assert!(resident.surface_energy(2).unwrap().endpoints().0>0);
+        let before=resident.field().to_vec();let generation=resident.generation();
+        assert!(resident.edit(&[],&[(j,w(SCALE))]).is_err());
+        assert_eq!(resident.field(),before.as_slice());assert_eq!(resident.generation(),generation);
+        let bad=Layer{outputs:3,edges:vec![Edge{from:0,to:1,weight:w(0)},
+            Edge{from:1,to:2,weight:w(0)},Edge{from:2,to:0,weight:w(0)}]};
+        assert!(PassiveNetwork::new(bad,vec![zero();3]).is_err());
     }
     #[test]fn retained_secondary_source_delta(){
         let half=I::ratio(1,2).unwrap();

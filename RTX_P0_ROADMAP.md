@@ -1159,3 +1159,26 @@ plans still use their existing inverse incidence. Tests written for
 partial continuation, unchanged zero-work admission, source-local
 reopening and diffuse-only reclassification. Native not executed.
 No general geometry edit or calibration inference.
+
+
+### Passive secondary-source network with compressed return components
+
+PassiveNetwork consumes the existing wave_chart Layer/Edge topology
+with exact nonnegative Q40 energy coefficients (zero imaginary part).
+Fixed structural support includes zero-weight slots. Validate global
+energy column sums <=1 and strict incoming row sums <1. Iterative
+Kosaraju discovers strongly connected components; each eligible 1- or
+2-state component is solved by the existing direct PassivePair owner.
+Larger SCCs explicitly refuse. Topologically solve the condensation
+graph, not a bounce expansion. A local emission/edge edit stages
+changed row/column sums, re-solves affected components and propagates
+changed enclosures only to structural successors. No cold full-field
+reconstruction or scan of unrelated components. Equal interval boxes
+permit reuse of downstream sound enclosures, not equality of unknown
+physical values. Hitscan can read already solved surface_energy in
+Q40 units; caller owns hit/geometry and physical energy calibration.
+Written 128-surface fixture (64 independent two-state loops), structural
+zero reopening, cold equality, atomic refusal and large SCC refusal.
+No native execution or runtime speed claim. Remaining general SCC
+solve, bounded geometry coefficient acquisition, angular/spectral
+surface state and end-to-end radiometry.
