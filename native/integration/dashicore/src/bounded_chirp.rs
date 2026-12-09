@@ -1224,6 +1224,35 @@ mod sparse_tests{
         // No mixed terminal code contaminates the standard observation.
         assert_eq!(receiver.acquire([zero();2],1,0,1,0).unwrap().patches[0].code,Some([0;3]));
     }
+    #[test]fn oriented_mixed_admission_reuses_original_energy_owner(){
+        use dashi_rtx::operator_chart::{CieSupport,EnergyInterval};
+        use super::super::bounded_oriented::{OrientedPatch,OrientedSurface,OrientedSceneResident,OrientedSurfaceBand};
+        let a=OrientedPatch::new([0,0,0],[4,0,0],[0,4,0]).unwrap();
+        let b=OrientedPatch::new([10,0,2],[0,0,4],[0,4,0]).unwrap();
+        let c=OrientedPatch::new([0,4,10],[4,0,0],[0,-4,0]).unwrap();
+        let surfaces=[a,b,c].into_iter().map(|patch|OrientedSurface{
+            patch,emission:zero(),reflectance:I::ratio(1,4).unwrap()}).collect();
+        let mut scene=OrientedSceneResident::new(surfaces,vec![],3,64,128).unwrap();
+        let (rows,work)=scene.advance(3,2,0).unwrap();
+        assert_eq!(rows,3);assert_eq!(work.acquired,6);
+        let (_,work)=scene.advance(3,0,0).unwrap();assert_eq!(work.acquired,0);
+        let mut bands=[OrientedSurfaceBand::new(140,one(),scene).unwrap()];
+        let observer=Cie1931Samples::bundled().unwrap().compile(CieSupport::PointSamples,&[]).unwrap();
+        let mut receiver=SpectralReceiver::new(vec![],observer,
+            vec![EnergyInterval::exact(0);Cie1931Samples::BINS],vec![1]).unwrap();
+        let budget=MixedPointBudget{coarse_per_source:0,coherent_fields:0,support_per_field:1,
+            summaries_per_field:0,diffuse_probes:0,diffuse_splits:0,nodes_per_probe:1};
+        let positive=CertifiedDelayPlan::endpoint(140,0,real(one())).unwrap();
+        let negative=CertifiedDelayPlan::endpoint(140,0,real(one().neg().unwrap())).unwrap();
+        let point=[I::ratio(1,2).unwrap();2];
+        let result=receiver.acquire_oriented_mixed_point(&mut bands,0,point,[zero();2],
+            &[positive,negative],budget).unwrap();
+        assert_eq!(result.code,Some([0;3]));assert_eq!(result.work.observer_tests,1);
+        assert_eq!(result.work.diffuse.probes,0);
+        assert_ne!(receiver.acquire_oriented_mixed_point(&mut bands,0,point,[zero();2],
+            &[positive],budget).unwrap().code,Some([0;3]));
+        assert_eq!(receiver.acquire([zero();2],1,0,1,0).unwrap().patches[0].code,Some([0;3]));
+    }
     #[test]fn concrete_spectral_receiver_and_phase_sections(){
         use dashi_rtx::operator_chart::CieSupport;
         let make=||{
