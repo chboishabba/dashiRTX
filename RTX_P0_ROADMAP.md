@@ -897,3 +897,22 @@ Model blob 19565bf82d11f74fbba9844ab15ee7e2bdaf6d79 matches the
 executed local Git blob. These checks are for discrete geometry and
 integer residual arithmetic only; not native execution, Q40 optical
 chart verification or physical calibration.
+
+
+### Bounded dielectric interface (restricted physical acquisition)
+
+Added bounded_material::BoundedInterface in the existing local CORE
+integration, using the same selected_bounds Interval/ComplexBox.
+Classical Snell/Fresnel for positive-index nonmagnetic isotropic
+lossless half spaces, one wavelength and caller-supplied oriented
+local s/p basis. Below critical, signed s/p reflection and
+power-normalized real transmission retain coherent phase; TIR
+uses complex (a-i*b)/(a+i*b) for distinct polarization phase and
+zero propagating transmitted power. A box straddling critical angle
+refuses instead of choosing a physical branch. The same bounded
+complex fields can enter the existing endpoint transport. This is
+not an electric-field or radiance normalization, not global basis
+transport, not a geometric refraction search, no evanescent coupling,
+absorption, rough surface, or multiple-scattering claim. Written
+normal-incidence, Brewster-angle, TIR-phase and refusal regressions.
+Prior art PBRT 4e and Mitsuba 3 polarization; native unexecuted.

@@ -133,3 +133,17 @@ mirror recovered with official checksum. See [data attribution](native/data/READ
 DASHI-specific integration is selective query-indexed bounded
 physical transport and exact observer admission, not invention of
 these mathematical methods or CIE calibration. See [roadmap](RTX_P0_ROADMAP.md).
+
+
+### Bounded polarized dielectric interface
+
+- Pharr, Jakob, Humphreys, *Physically Based Rendering*, 4th ed.,
+  [Specular Reflection and Transmission](https://pbr-book.org/4ed/Reflection_Models/Specular_Reflection_and_Transmission):
+  classical Snell and Fresnel laws and distinction between amplitude
+  and flux/radiance.
+- Mitsuba 3, [Polarization](https://mitsuba.readthedocs.io/en/stable/src/key_topics/polarization.html):
+  oriented s/p bases, polarization-dependent reflection phase and TIR.
+
+The local contribution is checked Q40 enclosures and conservative
+regime refusal in the existing bounded coherent carrier, not new
+physical interface equations.

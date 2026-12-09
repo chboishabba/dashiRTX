@@ -321,3 +321,5 @@ mod certified_delay_tests{
 
 /// Bounded physical chirp consumer of the original CORE plan.
 pub mod bounded_chirp;
+
+pub mod bounded_material;
