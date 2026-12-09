@@ -298,3 +298,108 @@ mod spectral_observer_tests{
         assert!(SpectralObserver::compile(vec![vec![1,2]],1,&[&a]).is_err());
     }
 }
+
+
+/// One already acquired coherent field contribution. Mode identifies a
+/// mutually incoherent source mode; bin identifies a spectral energy bin.
+/// Phase coherence within the same (mode,bin) must remain until detection.
+#[derive(Clone,Copy,Debug)]
+pub struct CoherentEndpoint {
+    pub bin:usize,pub mode:usize,pub amplitude:crate::wave_chart::Wave,
+}
+impl SpectralObserver {
+    /// Compose coherent and diffuse inputs in common declared energy units.
+    /// Coherent amplitudes add inside a mode/bin, their squared magnitudes
+    /// are weighted and added across independent modes. The detector rows
+    /// have already been pulled back through any subsequent incoherent
+    /// material chain. No pair-of-path enumeration or full spectrum output.
+    /// Mode orthogonality, visibility, unit scaling and bin integration are
+    /// supplied by the physical producer; no inferred coherence.
+    pub fn observe_mixed(&self,diffuse:&[u128],mode_weights:&[u128],
+        contributions:&[CoherentEndpoint])->Result<Vec<u128>,&'static str>{
+        if contributions.len()>1_000_000||mode_weights.len()>1_000_000{
+            return Err("coherent contribution budget")
+        }
+        let mut out=self.observe(diffuse)?;
+        let mut groups=BTreeMap::<(usize,usize),crate::wave_chart::Wave>::new();
+        for c in contributions{
+            if c.bin>=self.bins||c.mode>=mode_weights.len(){return Err("coherent endpoint domain")}
+            let a=groups.entry((c.bin,c.mode)).or_insert(crate::wave_chart::Wave::ZERO);
+            *a=a.add(c.amplitude).ok_or("coherent amplitude overflow")?;
+        }
+        for ((bin,mode),a) in groups{
+            let p=a.power().ok_or("coherent power overflow")?;
+            let energy=spectral_mul(p as u128,mode_weights[mode])?;
+            for (value,row) in out.iter_mut().zip(&self.rows){
+                *value=spectral_add(*value,spectral_mul(row[bin],energy)?)?;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Physically meaningful latent coordinates: convex weights over already
+/// admitted complete response operators, not arbitrary averages of neural
+/// codes. Caller declares when this mixture describes a physical region.
+pub struct MaterialMixture<'a>{
+    terms:Vec<(&'a SpectralMaterial,u128)>,weight_den:u128,bins:usize,denominator:u128
+}
+impl<'a> MaterialMixture<'a>{
+    pub fn compile(terms:Vec<(&'a SpectralMaterial,u128)>,weight_den:u128)->Result<Self,&'static str>{
+        let first=terms.first().ok_or("empty material mixture")?.0;
+        if terms.len()>64||weight_den==0||terms.iter().any(|(m,_)|
+            m.denominator!=first.denominator||m.diagonal.len()!=first.diagonal.len()){
+            return Err("material mixture domain")
+        }
+        let total=terms.iter().try_fold(0u128,|a,(_,w)|spectral_add(a,*w))?;
+        if total!=weight_den{return Err("material mixture weights")}
+        Ok(Self{bins:first.diagonal.len(),denominator:spectral_mul(first.denominator,weight_den)?,terms,weight_den})
+    }
+    pub fn denominator(&self)->u128{self.denominator}
+    pub fn weight_denominator(&self)->u128{self.weight_den}
+    pub fn pull_detector(&self,detector:&[u128])->Result<Vec<u128>,&'static str>{
+        if detector.len()!=self.bins{return Err("mixture detector extent")}
+        let mut result=vec![0;self.bins];
+        for (m,w) in &self.terms{
+            if *w==0{continue}
+            for (v,b) in result.iter_mut().zip(m.pull_detector(detector)?){
+                *v=spectral_add(*v,spectral_mul(*w,b)?)?;
+            }
+        }
+        Ok(result)
+    }
+    pub fn apply(&self,source:&[u128])->Result<Vec<u128>,&'static str>{
+        if source.len()!=self.bins{return Err("mixture source extent")}
+        let mut result=vec![0;self.bins];
+        for (m,w) in &self.terms{
+            if *w==0{continue}
+            for (v,b) in result.iter_mut().zip(m.apply(source)?){
+                *v=spectral_add(*v,spectral_mul(*w,b)?)?;
+            }
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod mixed_observation_tests{
+    use super::*;
+    use crate::wave_chart::Wave;
+    #[test]fn coherent_modes_and_diffuse_in_same_detector(){
+        let o=SpectralObserver::compile(vec![vec![1,2],vec![3,4]],1,&[]).unwrap();
+        let make=|bin,mode,re|CoherentEndpoint{bin,mode,amplitude:Wave{re,im:0}};
+        let c=[make(0,0,2),make(0,0,-2),make(0,1,2),make(1,0,3),make(1,0,1)];
+        // bin0=1+2*4=9; bin1=2+16=18. No cross term across modes.
+        assert_eq!(o.observe_mixed(&[1,2],&[1,2],&c).unwrap(),vec![45,99]);
+        assert!(o.observe_mixed(&[1,2],&[1],&c).is_err());
+    }
+    #[test]fn physical_mixture_is_passive_and_commutes_with_observer(){
+        let a=SpectralMaterial::compile(vec![2,9],vec![],vec![],10).unwrap();
+        let b=SpectralMaterial::compile(vec![8,3],vec![],vec![],10).unwrap();
+        let mix=MaterialMixture::compile(vec![(&a,1),(&b,3)],4).unwrap();
+        let x=[4,6];let w=[2,5];let y=mix.apply(&x).unwrap();let p=mix.pull_detector(&w).unwrap();
+        assert_eq!(mix.denominator(),40);assert_eq!(y,vec![104,108]);
+        assert_eq!(p.iter().zip(x).map(|(a,b)|*a*b).sum::<u128>(),y.iter().zip(w).map(|(a,b)|*a*b).sum());
+        assert!(MaterialMixture::compile(vec![(&a,1),(&b,3)],3).is_err());
+    }
+}
