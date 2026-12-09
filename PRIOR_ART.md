@@ -195,3 +195,16 @@ keeps conservative visibility refusal, and combines calibrated-input
 diffuse energy with mode-grouped coherent amplitudes at the original
 CIE observer. No invention of these physical laws, arbitrary-scene
 closure, or optical calibration claim.
+
+
+### Persistent many-surface interaction forest
+
+General positive radiosity equations, hierarchical interaction
+refinement, contraction and exact field bounds inherit the Hanrahan,
+Salzman, Aupperle and Lischinski, Smits, Greenberg references above.
+The local construction combines complete retained source forest cuts,
+combined row-mass admission, revision-local geometry reuse and common
+mixed spectral admission. Independent per-pair solid-angle bounds
+are not a proof of combined physical conservation without first-hit
+visibility. No novelty claim for positive fixed points or
+hierarchical radiosity, and no native performance claim.
