@@ -354,7 +354,7 @@ pub struct OrientedSceneResident {
     surfaces:Vec<OrientedSurface>, regions:BTreeMap<(usize,usize),OrientedRegion>,
     root_mass:BTreeMap<(usize,usize),I>, nodes:Vec<FieldNode>,
     roots:Vec<usize>, cuts:BTreeMap<usize,SceneCut>, q:I,
-    generation:u64, node_limit:usize, term_limit:usize,
+    generation:u64, node_limit:usize, term_limit:usize, sweep_cursor:usize,
 }
 fn field_hull(a:I,b:I)->R<I>{
     let [l,h]=a.endpoints();let [m,n]=b.endpoints();I::new(l.min(m),h.max(n))
@@ -387,6 +387,8 @@ impl OrientedSceneResident {
         if surfaces.is_empty()||surfaces.len()>64||node_limit<surfaces.len()||
             node_limit>4096||term_limit<surfaces.len()-1||term_limit>262144||
             pair_cells==0||pair_cells>4095||blockers.len()>4096||
+            surfaces.len()*(surfaces.len()-1)*blockers.len()>1_000_000||
+            surfaces.len()*(surfaces.len()-1)*pair_cells>4_000_000||
             blockers.iter().any(|&b|!valid_blocker(b)){return Err("scene limits")}
         let mut regions=BTreeMap::new();let mut root_mass=BTreeMap::new();
         for i in 0..surfaces.len(){for j in 0..surfaces.len(){if i!=j{
@@ -401,7 +403,7 @@ impl OrientedSceneResident {
         })).collect::<R<Vec<_>>>()?;
         let roots=(0..surfaces.len()).collect();
         Ok(Self{surfaces,regions,root_mass,nodes,roots,cuts:BTreeMap::new(),
-            q,generation:0,node_limit,term_limit})
+            q,generation:0,node_limit,term_limit,sweep_cursor:0})
     }
     pub fn roots(&self)->&[usize]{&self.roots}
     pub fn generation(&self)->u64{self.generation}
@@ -490,6 +492,59 @@ impl OrientedSceneResident {
         self.publish_field(id,bound)?;
         self.cuts.insert(id,cut);Ok((bound,w))
     }
+
+    /// Bounded fair row sweep. The cursor persists across calls and
+    /// skips internal nodes. A row may acquire at most per_row terms.
+    /// No global solve or unbounded convergence loop is hidden here.
+    pub fn advance(&mut self,max_rows:usize,per_row:usize,tolerance:i128)
+        ->R<(usize,OrientedSceneWork)>{
+        if max_rows>4096||per_row>8191||tolerance<0{return Err("scene sweep budget")}
+        let mut total=OrientedSceneWork::default();let mut rows=0;
+        let n=self.nodes.len();let mut visited=0;
+        while rows<max_rows&&visited<n{
+            let id=self.sweep_cursor%n;self.sweep_cursor=(id+1)%n;visited+=1;
+            if self.nodes[id].children.is_some(){continue}
+            // Cold rows need the complete root cut; never omit a root
+            // merely because the per-row or total term cap is exhausted.
+            let need=self.roots.len()-1;
+            if !self.cuts.contains_key(&id)&&(per_row<need||self.retained_terms()+need>self.term_limit){continue}
+            let (_,w)=self.tighten(id,per_row,tolerance)?;
+            total.acquired+=w.acquired;total.refreshed+=w.refreshed;
+            total.opened+=w.opened;total.blocker_tests+=w.blocker_tests;rows+=1;
+        }
+        Ok((rows,total))
+    }
+    /// Return a sound exact-point constraint from one containing leaf.
+    /// A closed-boundary point belongs to both leaves; either enclosure
+    /// is valid for the point. Global observe still returns their hull.
+    pub fn probe_point(&mut self,surface:usize,point:Domain,budget:usize,tolerance:i128)
+        ->R<(I,Option<usize>,OrientedSceneWork,bool)>{
+        if !valid_domain(point)||point.iter().any(|&x|width(x)!=0)||budget>8191||tolerance<0{
+            return Err("scene point or budget")
+        }
+        let root=*self.roots.get(surface).ok_or("scene surface")?;
+        let mut stack=vec![root];let mut selected:Option<usize>=None;
+        while let Some(i)=stack.pop(){
+            let n=self.nodes[i];
+            if !(0..2).all(|a|{let [l,h]=n.domain[a].endpoints();let x=point[a].endpoints()[0];l<=x&&x<=h}){continue}
+            if let Some([a,b])=n.children{stack.push(a);stack.push(b);}
+            else if selected.map_or(true,|j|width(n.field)>width(self.nodes[j].field)){selected=Some(i);}
+        }
+        let id=selected.ok_or("scene missing point")?;
+        let hint=if self.nodes.len()+2<=self.node_limit&&split(self.nodes[id].domain)?.is_some(){Some(id)}else{None};
+        let need=self.roots.len()-1;
+        if !self.cuts.contains_key(&id){
+            if self.retained_terms()+need>self.term_limit{
+                return Ok((self.nodes[id].field,hint,OrientedSceneWork::default(),false))
+            }
+            if budget<need{return Ok((self.nodes[id].field,hint,OrientedSceneWork::default(),true))}
+        }
+        let (z,w)=self.tighten(id,budget,tolerance)?;
+        let more=width(z)>tolerance&&self.retained_terms()<self.term_limit&&
+            self.cuts[&id].terms.keys().any(|&j|self.nodes[j].children.is_some());
+        Ok((z,hint,w,more))
+    }
+
     /// Observe a normalized exact chart point. Boundary points take
     /// the hull over all containing leaves, not an arbitrary side.
     pub fn observe(&self,surface:usize,point:Domain)->R<I>{
@@ -544,5 +599,26 @@ mod scene_tests{
         scene.edit_material(1,zero(),rho).unwrap();assert_eq!(scene.generation(),old+1);
         assert_eq!(scene.retained_terms(),0);
         assert!(scene.observe(1,[I::ratio(1,2).unwrap();2]).is_ok());
+    }
+}
+
+/// One calibrated spectral diffuse owner; the common mixed observer
+/// consumes its energy, never promotes it to complex amplitude.
+pub struct OrientedSurfaceBand{
+    bin:usize,gain:I,scene:OrientedSceneResident,
+}
+impl OrientedSurfaceBand{
+    pub fn new(bin:usize,gain:I,scene:OrientedSceneResident)->R<Self>{
+        if bin>=dashi_rtx::operator_chart::Cie1931Samples::BINS||gain.endpoints()[0]<0{
+            return Err("oriented band calibration")
+        }
+        Ok(Self{bin,gain,scene})
+    }
+    pub fn bin(&self)->usize{self.bin}
+    pub fn scene_mut(&mut self)->&mut OrientedSceneResident{&mut self.scene}
+    pub fn generation(&self)->u64{self.scene.generation()}
+    pub fn observe_density(&self,surface:usize,point:Domain)->R<I>{self.scene.observe(surface,point)}
+    pub fn detector_energy_q80(&self,density:I)->R<dashi_rtx::operator_chart::EnergyInterval>{
+        super::bounded_material::density_energy_q80(density,self.gain)
     }
 }
