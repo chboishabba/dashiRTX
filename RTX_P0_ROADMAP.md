@@ -1563,3 +1563,22 @@ and exact active endpoint sum checked at every query. Newly openable
 unchanged-hull root exercised separately. Reference uses active scans
 even on stable calls; counts refer to term acquisition only, not
 validation or native runtime. No native or hardware execution.
+
+
+### Executed oriented and mixed observation model
+
+Local native/tests/rtx_oriented_mixed_model.py (blob
+44ff34ebf463a9a931f7460edda562b2c2ff4e7f) executes independent
+unbounded-integer Q40 and exact rational sampled geometry:
+180 nonparallel patch fixtures, 58,320 sampled kernel/area
+inclusions, 19,440 exact segment visibility classifications,
+1,620 complete child quadrature comparisons. Pi reference is a
+rational inside the Machin enclosure, not an assertion of exact
+continuum quadrature. 300 ray fixtures: 1,707 component checks
+against exact rational reflection and 60-digit Decimal Snell
+reference, including TIR and critical interval refusal. 300
+mixed energy fixtures: 1,500 exact numerator bin inclusions
+with coherent grouping before power and Q40->Q80 diffuse regrid.
+No native i128, continuum, kernel or GPU qualification.
+Formal head 7f13ab56 adds retained endpoint, revision meet,
+oriented vector and mixed energy algebra in existing owners.
