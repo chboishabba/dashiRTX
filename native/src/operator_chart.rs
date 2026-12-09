@@ -274,9 +274,9 @@ impl SpectralObserver {
             let y=x.min(self.denominator);
             Ok((spectral_mul(y,(levels-1) as u128)?/self.denominator) as u32)
         };
+        if lo.iter().zip(hi).any(|(&l,&h)|l>h){return Err("observer interval order")}
         let mut out=Vec::new();
         for (&l,&h) in lo.iter().zip(hi){
-            if l>h{return Err("observer interval order")}
             let a=q(l)?;if a!=q(h)?{return Ok(None)}out.push(a);
         }
         Ok(Some(out))
@@ -792,5 +792,69 @@ mod exact_display_tests{
         let (v,d)=o.observe_bounds(&[EnergyInterval::exact(1),EnergyInterval::exact(2)],&[1],&f,100).unwrap();
         assert_eq!(d,100);assert_eq!(v[0].endpoints(),(5,7));
         assert!(WaveBox::exact(Wave{re:i128::MIN,im:0}).power().is_err());
+    }
+}
+
+
+/// Existing pulled amplitude row plus the source's certified integer
+/// estimate and L1 residual for each source coordinate. Rows are built
+/// from Chart::pull_index().endpoint(), retaining structural incidence.
+#[derive(Clone,Copy)]
+pub struct PulledSpectralEndpoint<'a>{
+    pub bin:usize,pub mode:usize,pub row:&'a crate::wave_chart::PulledRow,
+    pub source:&'a [crate::wave_chart::Wave],pub source_error:&'a [i128],
+}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct PulledSpectralWork{pub rows:usize,pub coefficient_visits:usize}
+impl SpectralObserver{
+    /// Actual existing wave producer -> exact amplitude box -> energy
+    /// enclosure -> pulled spectral detector. Geometry/weight errors must
+    /// be accounted for in the input residual or a separately certified
+    /// row; the original integer chart's weights themselves are exact.
+    pub fn observe_pulled(&self,diffuse:&[EnergyInterval],mode_weights:&[u128],
+        demands:&[PulledSpectralEndpoint<'_>],energy_den:u128)
+        ->Result<(Vec<EnergyInterval>,u128,PulledSpectralWork),&'static str>{
+        if demands.len()>1_000_000{return Err("pulled endpoint budget")}
+        let mut fields=Vec::with_capacity(demands.len());let mut work=PulledSpectralWork::default();
+        for d in demands{
+            if d.bin>=self.bins||d.mode>=mode_weights.len()||d.source.len()!=d.source_error.len(){
+                return Err("pulled endpoint domain")
+            }
+            let value=d.row.observe(|i|d.source.get(i).copied().ok_or("pulled source index"))?;
+            let radius=d.row.source_error_bound(|i|d.source_error.get(i).copied().ok_or("pulled error index"))?;
+            fields.push(BoundedEndpoint{bin:d.bin,mode:d.mode,field:WaveBox::around(value,radius)?});
+            work.rows+=1;
+            work.coefficient_visits=work.coefficient_visits.checked_add(
+                d.row.coefficients.len().checked_mul(2).ok_or("pulled work overflow")?)
+                .ok_or("pulled work overflow")?;
+        }
+        let (out,den)=self.observe_bounds(diffuse,mode_weights,&fields,energy_den)?;
+        Ok((out,den,work))
+    }
+}
+#[cfg(test)]
+mod pulled_spectral_tests{
+    use super::*;
+    use crate::wave_chart::{Chart,Layer,Edge,Wave};
+    #[test]fn actual_wave_producer_to_terminal_code(){
+        let chart=Chart::new(2,vec![Layer{outputs:2,edges:vec![
+            Edge{from:0,to:0,weight:Wave::ONE},Edge{from:1,to:0,weight:Wave::ONE},
+            Edge{from:0,to:1,weight:Wave::ONE},Edge{from:1,to:1,weight:Wave{re:-1,im:0}}]}]).unwrap();
+        let index=chart.pull_index();
+        let a=index.endpoint(0).unwrap();let b=index.endpoint(1).unwrap();
+        let input=[Wave{re:4,im:0},Wave{re:-4,im:0}];let error=[0,0];
+        let o=SpectralObserver::compile(vec![vec![1,0],vec![0,1],vec![0,1]],1,&[]).unwrap();
+        let demands=[PulledSpectralEndpoint{bin:0,mode:0,row:&a,source:&input,source_error:&error},
+            PulledSpectralEndpoint{bin:1,mode:0,row:&b,source:&input,source_error:&error}];
+        let (v,d,w)=o.observe_pulled(&[EnergyInterval::exact(0);2],&[1],&demands,64).unwrap();
+        assert_eq!(w.coefficient_visits,8);
+        assert_eq!(admit_linear_srgb(v.try_into().unwrap(),d).unwrap(),Some([0,255,255]));
+        let actual=chart.evaluate(&input).unwrap();
+        assert_eq!(actual.states.last().unwrap()[1].power(),Some(64));
+        let error=[1,0];
+        let d2=[PulledSpectralEndpoint{source_error:&error,..demands[0]},
+            PulledSpectralEndpoint{source_error:&error,..demands[1]}];
+        let (v,d,_)=o.observe_pulled(&[EnergyInterval::exact(0);2],&[1],&d2,64).unwrap();
+        assert_eq!(admit_linear_srgb(v.try_into().unwrap(),d).unwrap(),None);
     }
 }
