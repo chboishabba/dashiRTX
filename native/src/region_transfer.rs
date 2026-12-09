@@ -997,3 +997,125 @@ mod receiver_admission_tests{
     }
 
 }
+
+
+/// Explicit radiometric normalization for the restricted RGB-linear
+/// regional producer. A value of white_numerator in the Q40 source
+/// radiance units maps to display-linear one. No implicit CIE conversion,
+/// 1/pi factor, exposure choice or monitor calibration is inferred.
+#[derive(Clone,Copy,Debug)]
+pub struct RegionalDisplay{white_numerator:u128}
+impl RegionalDisplay{
+    pub fn new(white_numerator:u128)->Result<Self,&'static str>{
+        if white_numerator==0{return Err("regional white normalization")}
+        Ok(Self{white_numerator})
+    }
+    fn code(self,rgb:[Bound;3])->Result<Option<[u8;3]>,&'static str>{
+        use crate::operator_chart::{EnergyInterval,admit_linear_srgb};
+        let mut v=[EnergyInterval::exact(0);3];
+        for (i,b) in rgb.into_iter().enumerate(){
+            if b.lo<0||b.hi<b.lo{return Err("regional display interval")}
+            v[i]=EnergyInterval::new(b.lo as u128,b.hi as u128)?;
+        }
+        admit_linear_srgb(v,self.white_numerator)
+    }
+}
+#[derive(Clone,Copy,Debug)]
+pub struct ColourPatch{pub receiver:Rect,pub code:Option<[u8;3]>}
+#[derive(Debug)]
+pub struct ColourReceipt{
+    pub patches:Vec<ColourPatch>,pub source_generation:u64,pub geometry_generation:u64,
+    pub complete:bool,pub work:JointWork,
+}
+impl JointResident{
+    /// Publish the exact display code of each retained receiver leaf when
+    /// its entire enclosure agrees. A conflicting envelope refuses even
+    /// if its diagnostic raw bound would otherwise yield a colour.
+    pub fn publish_colour(&self,display:RegionalDisplay)->Result<ColourReceipt,&'static str>{
+        let revision=[self.texture.generation(),self.geometry_generation];
+        let mut w=JointWork{receiver_nodes:self.cut.nodes.len(),retained_pairs:self.cut.pairs.len(),..JointWork::default()};
+        let mut patches=Vec::new();let mut complete=true;
+        for (id,rgb,conflict) in self.cut.walk_bounds(revision,&mut w){
+            let code=if conflict{None}else{display.code(rgb)?};
+            complete&=code.is_some();
+            patches.push(ColourPatch{receiver:self.cut.nodes[id].rect,code});
+        }
+        Ok(ColourReceipt{patches,source_generation:revision[0],geometry_generation:revision[1],complete,work:w})
+    }
+
+    /// Colour-driven refinement uses the actual terminal-code test, not
+    /// the old per-pair radiometric quota. Reuse the original support
+    /// split, cache, incidence and same-revision envelope ownership.
+    /// Snapshot admission once per call: newly resolved leaves can incur
+    /// extra splits before the next round. All such work is charged.
+    pub fn refine_colour(&mut self,display:RegionalDisplay,max_pairs:usize)
+        ->Result<RefineWork,&'static str>{
+        if max_pairs==0||max_pairs>1_000_000{return Err("joint budget")}
+        let revision=[self.texture.generation(),self.geometry_generation];
+        let mut measure=JointWork::default();
+        let leaves=self.cut.walk_bounds(revision,&mut measure);
+        if measure.envelope_conflicts!=0{return Err("contradictory receiver envelopes")}
+        let mut w=RefineWork{snapshot_nodes:self.cut.nodes.len(),snapshot_patches:leaves.len(),
+            envelope_checks:measure.envelope_checks,..RefineWork::default()};
+        let mut admitted=vec![false;self.cut.nodes.len()];
+        for (id,rgb,_) in leaves{
+            admitted[id]=display.code(rgb)?.is_some();
+            self.cut.nodes[id].envelope=Some(ReceiverEnvelope{revision,rgb});
+        }
+        for id in (0..self.cut.nodes.len()).rev(){
+            if let Some(k)=self.cut.nodes[id].children{admitted[id]=admitted[k[0]]&&admitted[k[1]];}
+            w.admission_fold_nodes+=1;
+        }
+        w.already_admitted=admitted[0];
+        if !w.already_admitted{
+            // The existing dirty set is tied to the radiometric quota.
+            // A narrow interval straddling a code threshold still needs
+            // refinement, even if the original dirty set is empty.
+            let mut queue:BTreeSet<usize>=(0..self.cut.pairs.len()).collect();
+            while self.cut.support.len()<max_pairs{
+                let Some(id)=queue.pop_first()else{break};
+                let p=self.cut.pairs[id];w.candidates+=1;
+                if admitted.get(p.receiver).copied().unwrap_or(false){
+                    w.admitted_candidates_skipped+=1;continue
+                }
+                if rgb_width(p.rgb)==0{continue}
+                let old_len=self.cut.pairs.len();let free=max_pairs-self.cut.support.len();
+                if self.split_retained(id,free,&mut w)?{
+                    queue.insert(id);queue.extend(old_len..self.cut.pairs.len());
+                }
+            }
+        }
+        w.pending_refinable=self.dirty.len();w.retained_pairs=self.cut.pairs.len();
+        w.support_nodes=self.cut.support.len();Ok(w)
+    }
+}
+#[cfg(test)]
+mod colour_refinement_tests{
+    use super::*;
+    use crate::optical_chart::TextureNode;
+    #[test]fn already_determined_and_geometry_reopening(){
+        let p=Rect{lo:[0,0],hi:[0,0]};let s=Rect{lo:[0,0],hi:[3,3]};
+        let r=Region::new(p,s,10,vec![Blocker{z:5,rect:Rect{lo:[-10,-10],hi:[10,10]}}]).unwrap();
+        let t=SourceTexture::new(1,1,&[TextureNode::Uniform([255;3])],0).unwrap();
+        let (mut x,_)=JointResident::new(r,t,0,1).unwrap();
+        let d=RegionalDisplay::new(255*SCALE as u128).unwrap();
+        let before=x.publish_colour(d).unwrap();assert!(before.complete);
+        assert_eq!(before.patches[0].code,Some([0;3]));
+        assert_eq!(x.refine_colour(d,20).unwrap().new_pair_tests,0);
+        x.edit_blocker(0,None).unwrap();
+        let after=x.publish_colour(d).unwrap();
+        assert_ne!(before.geometry_generation,after.geometry_generation);
+        assert_ne!(after.patches[0].code,Some([0;3]));
+    }
+    #[test]fn code_policy_refines_even_when_radiometric_queue_empty(){
+        let p=Rect{lo:[0,0],hi:[7,0]};let s=Rect{lo:[-3,-3],hi:[0,0]};
+        let r=Region::new(p,s,10,vec![]).unwrap();
+        let t=SourceTexture::new(1,1,&[TextureNode::Uniform([255;3])],0).unwrap();
+        let(mut x,_)=JointResident::new(r,t,255*SCALE,1).unwrap();
+        let d=RegionalDisplay::new(255*SCALE as u128).unwrap();
+        assert_eq!(x.pending_refinement(),0);
+        assert!(!x.publish_colour(d).unwrap().complete);
+        let w=x.refine_colour(d,20).unwrap();assert!(w.new_pair_tests>0);
+        assert_eq!(x.publish_colour(d).unwrap().work.envelope_conflicts,0);
+    }
+}
