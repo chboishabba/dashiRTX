@@ -1156,14 +1156,20 @@ impl SurfaceBand{
     /// detector energy, then exactly regrids to the original Q80
     /// coherent-energy units. No energy-to-amplitude conversion.
     pub fn detector_energy_q80(&self,density:I)->R<dashi_rtx::operator_chart::EnergyInterval>{
-        let [l,h]=density.mul(self.gain)?.endpoints();
-        let scale=SCALE as u128;
-        let l=u128::try_from(l).map_err(|_|"surface detector energy")?
-            .checked_mul(scale).ok_or("surface detector energy range")?;
-        let h=u128::try_from(h).map_err(|_|"surface detector energy")?
-            .checked_mul(scale).ok_or("surface detector energy range")?;
-        dashi_rtx::operator_chart::EnergyInterval::new(l,h)
+        density_energy_q80(density,self.gain)
     }
+}
+/// Shared calibrated diffuse density-to-energy conversion for both
+/// surface solvers. Exact numerator regrid, not a second observer.
+pub(crate) fn density_energy_q80(density:I,gain:I)->R<dashi_rtx::operator_chart::EnergyInterval>{
+    if density.endpoints()[0]<0||gain.endpoints()[0]<0{return Err("surface detector energy")}
+    let [l,h]=density.mul(gain)?.endpoints();
+    let scale=SCALE as u128;
+    let l=u128::try_from(l).map_err(|_|"surface detector energy")?
+        .checked_mul(scale).ok_or("surface detector energy range")?;
+    let h=u128::try_from(h).map_err(|_|"surface detector energy")?
+        .checked_mul(scale).ok_or("surface detector energy range")?;
+    dashi_rtx::operator_chart::EnergyInterval::new(l,h)
 }
 #[derive(Default,Debug)]
 pub struct SurfaceColourWork{
