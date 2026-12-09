@@ -318,3 +318,6 @@ mod certified_delay_tests{
         assert!(p.observe(&a,&[0],1,9).is_err());
     }
 }
+
+/// Bounded physical chirp consumer of the original CORE plan.
+pub mod bounded_chirp;
