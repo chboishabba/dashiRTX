@@ -1182,3 +1182,25 @@ zero reopening, cold equality, atomic refusal and large SCC refusal.
 No native execution or runtime speed claim. Remaining general SCC
 solve, bounded geometry coefficient acquisition, angular/spectral
 surface state and end-to-end radiometry.
+
+
+### Geometry-acquired bounded passive coefficients
+
+The passive network now accepts explicit Q40 coefficient boxes over
+the original Layer topology; the old exact constructor is retained.
+Upper row/column sums certify convergence and passivity for every
+matrix in the box. Local edge edits update upper sums and retain
+the same SCC support and sparse reopening. The original Region
+producer exposes physical patch areas. acquire_diffuse_energy
+consumes its complete source-integral enclosure (all receiver
+points), multiplies by the receiver/source area ratio and receiver
+reflectance, and divides by the existing Machin pi enclosure. This
+encloses the average coupling for a declared uniform Lambertian
+patch model with integrated energy units. It is NOT a proof that
+arbitrary surfaces are spatially uniform; general scene acquisition,
+patch approximation residual and oriented geometry remain open.
+The receipt includes original region acquisition cost/tolerance.
+Surface energy can be converted exactly to the existing Q80
+coherent observer units without conflating energy and amplitude.
+Written clear/blocked geometry test, both-edge zero reopening,
+cold equality and exact diffuse energy regrid. Native not executed.

@@ -50,6 +50,8 @@ impl Region {
         }
         Ok(Self{receiver,source,gap,blockers})
     }
+    /// Areas in the common integer geometry unit (squared).
+    pub fn patch_areas(&self)->(i128,i128){(self.receiver.area(),self.source.area())}
     fn visibility_at(&self,receiver:Rect,s:Rect,tests:&mut usize)->Visibility {
         let mut clear=true;let d=self.gap as i128;
         for b in &self.blockers{
