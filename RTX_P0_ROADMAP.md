@@ -1615,3 +1615,70 @@ native i128, GPU or Vulkan execution, and no SLR edits. Formal head
 7f13ab56. Next: compile and repair original owners when local
 toolchains are available; general oriented persistent field acquisition,
 geometric path/frame closure, and resident Vulkan admission.
+
+
+## Persistent oriented surface forest and mixed observer — 2026-12-09
+
+Native 17287b9b adds OrientedSceneResident, stable source-tree node
+IDs, complete per-receiver source forest cuts, exact endpoint
+replacement, ancestor hulls, local row meets and normalized hitscan.
+All distinct separated patch pairs are present (same planar patch has
+zero self transfer). Unlike the two-plane route, admission explicitly
+certifies the SUM of pairwise upper row masses after receiver
+reflectance, q<1; independent unit planar masses cannot establish a
+unit scene mass when projected directions overlap. Prior is
+max(E)/(1-q). No automatic first-hit occlusion or arbitrary-scene
+claim. Up to 64 patches, 4096 total nodes, 262144 retained terms,
+bounded pair acquisition and aggregate constructor caps.
+
+6dcdf698 adds bounded round-robin leaf sweeps and normalized point
+probes; 60aa3e64 shares the original calibrated energy regrid;
+b7243edc routes OrientedSurfaceBand through the original mixed
+SpectralReceiver admission loop, preserving coherent amplitude
+grouping, generation-safe field reuse, and no mixed code caching
+as a standard code. 82b19850 adds source regressions. One oriented
+scene per supplied spectral band, common chart and calibration remain
+caller premises. The observer probes selected receiver leaves; fair
+global sweeps are explicit, not yet automatic dependency scheduling.
+
+2f53b193 retains complete active source cuts and geometric terms on
+material revisions, discards old best meets by generation, and
+reopens only terms not certified clear of old/new blocker geometry.
+Root pair recertification and all dirty marks are staged before
+publication. All fields reset to a new certified prior (no signed
+difference-radius reuse yet). Dirty terms beyond a query budget leave
+the current valid field unchanged and the old cut pending; no stale
+total admitted. Unchanged source support remains resident. Native
+de6d691b adds combined-mass refusal and selective blocker tests.
+Root pair and active term invalidation still scan; region metadata
+is rebuilt on blocker edits; no sublinear work claim.
+
+Independent exact finite reference: initial local model 100 scenes,
+5000 operations, 201588 field inclusions, 3255 cut openings,
+200 emission revisions. Revised committed native/tests/
+rtx_oriented_scene_revision_model.py (c0dd0df4, exact local Git blob
+e4b3692318b02d454a81b872dfc9f75d5c1ae9e2) executes 100 scenes,
+5000 operations, 207106 field inclusions, 2980 cut openings,
+200 emission edits, 200 finite visibility-matrix edits, 133 dirty
+reopens, 25 insufficient dirty-budget cases, 5934 retained-term
+instances across material revisions. Exact Fraction Gauss-Jordan
+comparison against every retained node, complete cut checks and
+endpoint sum checks. The model recalculates finite masses for term
+comparison and uses separate dirty/open budgets: not a native
+acquisition-count or runtime comparison. No physical blocker or
+continuum proof in this finite matrix model.
+
+Formal e1b4cb82 extends RTXRegionalTransferExact.OrientedSceneForest
+using original finite product, sum, same-value meet and exact
+replacement lemmas. Strict real integral contraction and native
+machine correspondence still external, formal body not kernel checked.
+
+Remaining P0: certify combined first-hit angular support (or stronger
+weighted row certificate), scalable inverse-indexed interaction graph
+and automatic observer-directed source/receiver dependency scheduling;
+signed physical revision radius on oriented fields; general scene
+visibility/path discovery and outgoing-to-next-hit frame closure;
+rough/angular scattering and full coupled diffuse/coherent equations;
+radiometric calibration and analytic/kernel/native/Vulkan acceptance.
+No native Rust compiler or Agda toolchain available; no CI, GPU or SLR
+changes. Native regressions source-written only.
