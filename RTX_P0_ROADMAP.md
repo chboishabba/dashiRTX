@@ -1054,3 +1054,28 @@ oriented interfaces/refraction paths and wavelength-dependent response,
 general scattering discovery and norms, calibrated radiometry,
 native compilation/tests and Agda kernel, resident Vulkan and
 matched quality/time/memory comparison. No CI, GPU or SLR changes.
+
+
+## Geometric word compression and direct coherent solve — 2026-12-09
+
+Reconciled user P0: compress geometry first, then transport; retain
+secondary optical sources and solve signed scene defects; use aligned
+field sections and actual observation admission. Native optical_chart
+now discovers a compressed alternating mirror word directly from the
+literal restricted three-surface scene. Unfolded rational endpoint,
+Euclidean floor crossing count, parity, exact rational squared length,
+and affine nonreflecting-axis aperture extrema; rejects wall/exit ties,
+other geometry, and aperture uncertainty. This is a conservative
+finite planar corridor certificate, not general mirror-word discovery.
+No individual reflection allocation or scan. Geometry uses the original
+Surface/Ray/scene validation and does not interpret RGB as amplitude.
+
+BoundedJones powers a fixed invariant common-frame operator by binary
+composition, consumes MirrorRun counts, and adds direct 2x2 complex
+adjugate fixed-point solve plus residual enclosure with existing
+strict contraction norm. A singular/unresolved determinant refuses;
+a formal algebraic inverse does not by itself establish convergence.
+The physical phase, frame and material invariance remain supplied
+premises. Native tests written, not executed. Next: physical phase
+from compressed length, exact oriented frame binding, secondary-source
+residual transport, phase-aligned sections and concrete CIE admission.

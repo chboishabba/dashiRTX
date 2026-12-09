@@ -120,6 +120,61 @@ impl BoundedJones{
         }
         Ok(out)
     }
+    /// Repeated invariant common-frame block; binary powering does not
+    /// enumerate interactions. The caller owns physical path validity.
+    pub fn power(self,mut n:u64)->R<(Self,usize)>{
+        let mut out=Self::identity();let mut base=self;let mut products=0;
+        while n>0{
+            if n&1!=0{out=out.then(base)?;products+=1;}
+            n>>=1;
+            if n>0{base=base.then(base)?;products+=1;}
+        }
+        Ok((out,products))
+    }
+    /// Compose first wall, second wall, then repeat. Operators include
+    /// any required frame transformations; both are in a common basis.
+    /// Propagation phase is separate unless already included in blocks.
+    pub fn mirror_run(run:&dashi_rtx::optical_chart::MirrorRun,first:Self,second:Self)
+        ->R<(Self,usize)>{
+        if run.reflections==0{return Ok((Self::identity(),0))}
+        let (n,tail)=run.pairs();
+        let (mut out,mut work)=if n==0{(Self::identity(),0)}
+            else{let (p,w)=first.then(second)?.power(n)?;(p,w+1)};
+        if tail{out=out.then(first)?;work+=1;}
+        Ok((out,work))
+    }
+    /// Direct enclosure of (I-K)^(-1)b by the complex 2x2 adjugate.
+    /// A determinant rectangle whose norm-square cannot exclude zero
+    /// refuses. Algebraic inverse alone does not imply a convergent
+    /// return series: the caller must establish the physical regime.
+    pub fn solve_fixed(self,b:[C;2])->R<[C;2]>{
+        let a=complex_sub(real(one()),self.rows[0][0])?;
+        let d=complex_sub(real(one()),self.rows[1][1])?;
+        let m=self.rows[0][1];let n=self.rows[1][0];
+        let det=complex_sub(a.mul(d)?,m.mul(n)?)?;
+        Ok([complex_div(d.mul(b[0])?.add(m.mul(b[1])?)?,det)?,
+            complex_div(n.mul(b[0])?.add(a.mul(b[1])?)?,det)?])
+    }
+    /// Certify any supplied approximate solution via the actual equation
+    /// residual. The candidate need not originate from a particular solver.
+    pub fn certify_fixed(self,b:[C;2],candidate:[C;2])->R<([C;2],I)>{
+        let q=self.contraction_upper()?;
+        if q.endpoints()[1]>=SCALE{return Err("bounded Jones return not contractive")}
+        let k=self.apply(candidate)?;
+        let rho=[complex_sub(b[0].add(k[0])?,candidate[0])?,
+            complex_sub(b[1].add(k[1])?,candidate[1])?];
+        let mass=I::exact(complex_l1(rho[0])?.max(complex_l1(rho[1])?));
+        let radius=mass.quotient(one().sub(q)?)?.endpoints()[1];
+        let widen=|z:C|->R<C>{Ok(C{re:z.re.widen(radius)?,im:z.im.widen(radius)?})};
+        Ok(([widen(candidate[0])?,widen(candidate[1])?],I::exact(radius)))
+    }
+    /// Direct convergent return sum, with no individual bounce evaluation.
+    pub fn solve_return(self,b:[C;2])->R<[C;2]>{
+        if self.contraction_upper()?.endpoints()[1]>=SCALE{
+            return Err("bounded Jones return not contractive")
+        }
+        self.solve_fixed(b)
+    }
     /// Induced max-of-component-L1 complex norm. Conservative (e.g.
     /// some unitary rotations exceed one), not a general passivity test.
     pub fn contraction_upper(self)->R<I>{
@@ -153,6 +208,13 @@ impl BoundedJones{
         Ok((sum,I::exact(radius)))
     }
 }
+fn complex_sub(a:C,b:C)->R<C>{Ok(C{re:a.re.sub(b.re)?,im:a.im.sub(b.im)?})}
+fn complex_div(a:C,b:C)->R<C>{
+    let den=b.re.square()?.add(b.im.square()?)?;
+    if den.endpoints()[0]<=0{return Err("bounded Jones singular determinant")}
+    let num=a.mul(C{re:b.re,im:b.im.neg()?})?;
+    Ok(C{re:num.re.quotient(den)?,im:num.im.quotient(den)?})
+}
 fn complex_l1(z:C)->R<i128>{
     z.re.abs_upper()?.checked_add(z.im.abs_upper()?).ok_or("bounded Jones norm overflow")
 }
@@ -174,6 +236,18 @@ mod tests{
     fn contains(v:I,x:f64){
         let [l,h]=v.endpoints();let scale=SCALE as f64;
         assert!(l as f64/scale-1e-12<=x&&x<=h as f64/scale+1e-12);
+    }
+    #[test]fn direct_return_and_binary_power(){
+        let k=BoundedJones::diagonal([real(I::ratio(1,2).unwrap());2]);
+        let field=[real(one()),C::ZERO];
+        let out=k.solve_return(field).unwrap();contains(out[0].re,2.);
+        let (enclosure,r)=k.certify_fixed(field,[real(I::ratio(15,8).unwrap()),C::ZERO]).unwrap();
+        contains(enclosure[0].re,2.);contains(r,0.125);
+        assert!(BoundedJones::identity().solve_return(field).is_err());
+        assert!(BoundedJones::identity().solve_fixed(field).is_err());
+        let (p,w)=BoundedJones::identity().power(1_000_000).unwrap();
+        assert_eq!(p.apply(field).unwrap(),field);assert!(w<=40);
+        let (p,_)=k.power(3).unwrap();contains(p.apply(field).unwrap()[0].re,0.125);
     }
     #[test]fn rotated_interfaces_and_coherent_return(){
         let r=BoundedJones::rotation(I::ratio(1,4).unwrap()).unwrap();

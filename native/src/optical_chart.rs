@@ -707,3 +707,98 @@ mod source_resident_tests{
         assert_eq!(fresh.rows(),expected.as_slice());
     }
 }
+
+
+/// Exact compressed trajectory in a closed transverse mirror corridor.
+/// The scene is restricted to two finite parallel mirror rectangles and
+/// one transverse emitter. Every omitted crossing is certified by the
+/// affine extrema on the non-reflecting axes; there are no other blockers.
+/// Boundary/tie cases refuse. All coordinates share the original integer
+/// geometry unit. No RGB reflectivity is silently interpreted as amplitude.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct MirrorRun{
+    pub first:Option<u32>,pub second:Option<u32>,pub reflections:u64,
+    pub emitter:u32,pub endpoint_num:[i128;3],pub endpoint_den:i128,
+    pub outgoing:[i64;3],pub length_squared_num:i128,pub length_squared_den:i128,
+}
+impl MirrorRun{
+    /// Number of complete alternating pairs and possible first-wall tail.
+    pub fn pairs(self)->(u64,bool){(self.reflections/2,self.reflections%2!=0)}
+}
+/// Discover an entire mirror word without allocation proportional to its
+/// length. Check the literal scene, not a caller-provided visibility flag.
+/// Refusal is NOT a scene miss.
+pub fn acquire_mirror_run(surfaces:&[Surface],ray:Ray)->Result<MirrorRun,&'static str>{
+    if surfaces.len()!=3||!ray.valid(){return Err("mirror run domain")}
+    let scene=scene_map(surfaces)?;
+    let mut mirrors=scene.values().copied().filter(|s|matches!(s.material,Material::Mirror(_)));
+    let mut low=mirrors.next().ok_or("mirror run walls")?;
+    let mut high=mirrors.next().ok_or("mirror run walls")?;
+    if mirrors.next().is_some()||low.axis!=high.axis{return Err("mirror run walls")}
+    let emitter=scene.values().copied().find(|s|s.material==Material::Emitter).ok_or("mirror run emitter")?;
+    let a=low.axis;let e=emitter.axis;
+    if a==e{return Err("mirror run transverse exit")}
+    if low.bounds.lo[a]>high.bounds.lo[a]{std::mem::swap(&mut low,&mut high)}
+    let l=low.bounds.lo[a] as i128;let h=high.bounds.lo[a] as i128-l;
+    let y=ray.origin[a] as i128-l;
+    if h<=0||y<=0||y>=h{return Err("mirror run interior")}
+    let de=ray.direction[e] as i128;
+    if de==0{return Err("mirror run no transverse exit")}
+    let t=T::new(emitter.bounds.lo[e] as i128-ray.origin[e] as i128,de);
+    if t.n<=0{return Err("mirror run exit behind ray")}
+    let mut endpoint=std::array::from_fn::<_,3,_>(|i|
+        ray.origin[i] as i128*t.d+ray.direction[i] as i128*t.n);
+    // The non-reflecting coordinates are affine over the entire time
+    // interval. If both endpoints are inside each mirror aperture, every
+    // intermediate crossing is inside, independent of reflection count.
+    for i in 0..3{if i!=a{
+        let start=ray.origin[i] as i128*t.d;let end=endpoint[i];
+        for wall in [low,high]{
+            if start.min(end)<wall.bounds.lo[i] as i128*t.d||
+                start.max(end)>wall.bounds.hi[i] as i128*t.d{
+                return Err("mirror run aperture refinement")
+            }
+        }
+    }}
+    let u=endpoint[a]-l*t.d;let cell=h*t.d;
+    if u.rem_euclid(cell)==0{return Err("mirror run simultaneous exit and wall")}
+    let k=u.div_euclid(cell);
+    let reflections=u64::try_from(k.unsigned_abs()).map_err(|_|"mirror run count")?;
+    let r=u.rem_euclid(2*cell);
+    endpoint[a]=l*t.d+if r<=cell{r}else{2*cell-r};
+    for i in 0..3{
+        if endpoint[i]<emitter.bounds.lo[i] as i128*t.d||
+            endpoint[i]>emitter.bounds.hi[i] as i128*t.d{return Err("mirror run exit aperture")}
+    }
+    let (first,second)=if reflections==0{(None,None)}
+        else if ray.direction[a]>0{(Some(high.id),Some(low.id))}
+        else{(Some(low.id),Some(high.id))};
+    let mut outgoing=ray.direction;if reflections%2!=0{outgoing[a]=-outgoing[a]}
+    let norm2=ray.direction.iter().map(|&x|(x as i128)*(x as i128)).sum::<i128>();
+    // Original scene/ray LIMIT ensures all these products fit i128.
+    Ok(MirrorRun{first,second,reflections,emitter:emitter.id,
+        endpoint_num:endpoint,endpoint_den:t.d,outgoing,
+        length_squared_num:t.n*t.n*norm2,length_squared_den:t.d*t.d})
+}
+#[cfg(test)]
+mod mirror_run_tests{
+    use super::*;
+    fn fixture()->[Surface;3]{
+        [Surface{id:1,axis:1,bounds:Box3{lo:[0,0,-10],hi:[1000,0,10]},material:Material::Mirror([255;3])},
+         Surface{id:2,axis:1,bounds:Box3{lo:[0,3,-10],hi:[1000,3,10]},material:Material::Mirror([255;3])},
+         Surface{id:3,axis:0,bounds:Box3{lo:[1000,0,-10],hi:[1000,3,10]},material:Material::Emitter}]
+    }
+    #[test]fn compressed_escape_and_refusal(){
+        let scene=fixture();
+        let r=acquire_mirror_run(&scene,Ray{origin:[0,1,0],direction:[1,1000,0]}).unwrap();
+        assert_eq!(r.reflections,333333);assert_eq!(r.first,Some(2));
+        assert_eq!(r.endpoint_num,[1000,1,0]);assert_eq!(r.endpoint_den,1);
+        assert_eq!(r.outgoing,[1,-1000,0]);assert_eq!(r.pairs(),(166666,true));
+        let r=acquire_mirror_run(&scene,Ray{origin:[0,1,0],direction:[1,-999,0]}).unwrap();
+        assert_eq!(r.reflections,333000);assert_eq!(r.first,Some(1));
+        assert_eq!(r.endpoint_num,[1000,1,0]);
+        assert!(acquire_mirror_run(&scene,Ray{origin:[0,1,0],direction:[1,-1000,0]}).is_err());
+        let mut clipped=scene;clipped[0].bounds.hi[0]=500;
+        assert!(acquire_mirror_run(&clipped,Ray{origin:[0,1,0],direction:[1,1000,0]}).is_err());
+    }
+}
