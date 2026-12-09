@@ -767,6 +767,58 @@ pub struct MixedPointReceipt{
     pub code:Option<[u8;3]>,pub work:MixedPointWork,
     pub coherent_generations:Vec<u64>,pub diffuse_generations:Vec<u64>,
 }
+
+/// The common mixed observer owns admission, while each diffuse owner
+/// owns physical acquisition. Point coordinates are interpreted only
+/// by its adapter (legacy integer plane vs exact normalized Q40).
+trait MixedDiffuseSource{
+    fn bin(&self)->usize;
+    fn density(&self,surface:usize,point:[i64;2])->R<I>;
+    fn energy(&self,density:I)->R<EnergyInterval>;
+    fn generation(&mut self)->u64;
+    fn probe(&mut self,surface:usize,point:[i64;2],nodes:usize)
+        ->R<(I,Option<usize>,super::bounded_material::SurfaceSectionWork,bool)>;
+    fn split(&mut self,node:usize,nodes:usize)->R<super::bounded_material::SurfaceSectionWork>;
+}
+impl MixedDiffuseSource for super::bounded_material::SurfaceBand{
+    fn bin(&self)->usize{Self::bin(self)}
+    fn density(&self,surface:usize,point:[i64;2])->R<I>{self.observe_density(surface,point)}
+    fn energy(&self,density:I)->R<EnergyInterval>{self.detector_energy_q80(density)}
+    fn generation(&mut self)->u64{self.surface_mut().generation()}
+    fn probe(&mut self,surface:usize,point:[i64;2],nodes:usize)
+        ->R<(I,Option<usize>,super::bounded_material::SurfaceSectionWork,bool)>{
+        let (z,h,w)=self.surface_mut().probe_hierarchical(surface,point,nodes,0)?;
+        let more=w.hierarchy_open>0;Ok((z,h,w,more))
+    }
+    fn split(&mut self,node:usize,nodes:usize)->R<super::bounded_material::SurfaceSectionWork>{
+        self.surface_mut().refine_virtual(node,nodes.min(7),0)
+    }
+}
+impl MixedDiffuseSource for super::bounded_oriented::OrientedSurfaceBand{
+    fn bin(&self)->usize{Self::bin(self)}
+    fn density(&self,surface:usize,point:[i64;2])->R<I>{
+        self.observe_density(surface,point.map(|x|I::exact(x as i128)))
+    }
+    fn energy(&self,density:I)->R<EnergyInterval>{self.detector_energy_q80(density)}
+    fn generation(&mut self)->u64{super::bounded_oriented::OrientedSurfaceBand::generation(self)}
+    fn probe(&mut self,surface:usize,point:[i64;2],nodes:usize)
+        ->R<(I,Option<usize>,super::bounded_material::SurfaceSectionWork,bool)>{
+        let (z,h,w,more)=self.scene_mut().probe_point(surface,point.map(|x|I::exact(x as i128)),nodes,0)?;
+        // These count retained term work, not native pair-integral
+        // evaluations. Root masses can already be resident.
+        Ok((z,h,super::bounded_material::SurfaceSectionWork{
+            hierarchy_nodes:w.acquired,hierarchy_splits:w.opened,
+            cut_refreshed_terms:w.refreshed,blocker_tests:w.blocker_tests,
+            ..Default::default()
+        },more))
+    }
+    fn split(&mut self,node:usize,_nodes:usize)->R<super::bounded_material::SurfaceSectionWork>{
+        self.scene_mut().refine(node)?;
+        Ok(super::bounded_material::SurfaceSectionWork{local_splits:1,
+            inherited_bounds:2,..Default::default()})
+    }
+}
+
 struct RetainedSpectralRegion{
     fields:Vec<Option<(u64,C)>>,code:Option<(u64,[u8;3])>,
 }
@@ -827,6 +879,23 @@ impl SpectralReceiver{
     pub fn acquire_mixed_point(&mut self,
         bands:&mut [super::bounded_material::SurfaceBand],plane:usize,point:[i64;2],
         uv:[I;2],fixed:&[BoundedEndpoint],budget:MixedPointBudget)->R<MixedPointReceipt>{
+        self.acquire_mixed_point_impl(bands,plane,point,uv,fixed,budget)
+    }
+    /// Same mixed admission, now consuming a complete oriented scene.
+    /// The physical patch point is exact normalized [0,1]^2; uv is
+    /// still the explicitly registered coherent receiver coordinate.
+    pub fn acquire_oriented_mixed_point(&mut self,
+        bands:&mut [super::bounded_oriented::OrientedSurfaceBand],surface:usize,point:[I;2],
+        uv:[I;2],fixed:&[BoundedEndpoint],budget:MixedPointBudget)->R<MixedPointReceipt>{
+        if point.iter().any(|x|{let [l,h]=x.endpoints();l!=h||l<0||h>SCALE}){
+            return Err("oriented mixed point domain")
+        }
+        let point=point.map(|x|x.endpoints()[0] as i64);
+        self.acquire_mixed_point_impl(bands,surface,point,uv,fixed,budget)
+    }
+    fn acquire_mixed_point_impl<B:MixedDiffuseSource>(&mut self,
+        bands:&mut [B],plane:usize,point:[i64;2],
+        uv:[I;2],fixed:&[BoundedEndpoint],budget:MixedPointBudget)->R<MixedPointReceipt>{
         if bands.len()>4096||fixed.len().checked_add(self.sources.len()).filter(|&n|n<=1_000_000).is_none()||
             fixed.iter().any(|f|f.bin>=Cie1931Samples::BINS||f.mode>=self.mode_weights.len())||
             budget.coarse_per_source>16_000_000||budget.coherent_fields>4096||
@@ -843,7 +912,7 @@ impl SpectralReceiver{
         let generations:Vec<u64>=self.sources.iter().map(|s|s.frontier.generation()).collect();
         let mut work=MixedPointWork::default();
         let mut fields=vec![None::<C>;self.sources.len()];
-        let mut diffuse=bands.iter().map(|b|b.observe_density(plane,point)).collect::<R<Vec<_>>>()?;
+        let mut diffuse=bands.iter().map(|b|b.density(plane,point)).collect::<R<Vec<_>>>()?;
         let standard_code=self.retained.get(&key).and_then(|r|r.code)
             .filter(|(revision,_)|*revision==self.revision).map(|(_,code)|code);
         if let Some(old)=self.retained.get(&key){
@@ -876,7 +945,7 @@ impl SpectralReceiver{
             let mut energy=self.diffuse.clone();
             let mut diffuse_scores=Vec::with_capacity(bands.len());
             for (band,&z) in bands.iter().zip(&diffuse){
-                let e=band.detector_energy_q80(z)?;
+                let e=band.energy(z)?;
                 let (l,h)=e.endpoints();diffuse_scores.push(h-l);
                 energy[band.bin()]=energy[band.bin()].add(e)?;
             }
@@ -930,17 +999,17 @@ impl SpectralReceiver{
             }
             if let Some(i)=probe{
                 let nodes=node_budgets[i].min(budget.nodes_per_probe);
-                let (z,hint,w)=bands[i].surface_mut().probe_hierarchical(plane,point,nodes,0)?;
+                let (z,hint,w,more)=bands[i].probe(plane,point,nodes)?;
                 let [l,h]=diffuse[i].endpoints();let [m,n]=z.endpoints();
                 diffuse[i]=I::new(l.max(m),h.min(n))?;hints[i]=hint;
-                probed[i]=w.hierarchy_open==0||nodes>=budget.nodes_per_probe;
+                probed[i]=!more||nodes>=budget.nodes_per_probe;
                 node_budgets[i]=(2*nodes+1).min(budget.nodes_per_probe);
                 work.diffuse.probes+=1;work.diffuse.record(w);prefer_coherent=true;continue
             }
             if let Some(i)=split{
                 let j=hints[i].take().expect("mixed surface split");
-                let w=bands[i].surface_mut().refine_virtual(j,budget.nodes_per_probe.min(7),0)?;
-                let z=bands[i].observe_density(plane,point)?;
+                let w=bands[i].split(j,budget.nodes_per_probe)?;
+                let z=bands[i].density(plane,point)?;
                 let [l,h]=diffuse[i].endpoints();let [m,n]=z.endpoints();
                 diffuse[i]=I::new(l.max(m),h.min(n))?;
                 probed[i]=false;node_budgets[i]=1;
@@ -950,7 +1019,7 @@ impl SpectralReceiver{
         };
         self.retain_region(key,&fields,&generations,standard_code);
         Ok(MixedPointReceipt{code,work,coherent_generations:generations,
-            diffuse_generations:bands.iter_mut().map(|b|b.surface_mut().generation()).collect()})
+            diffuse_generations:bands.iter_mut().map(|b|b.generation()).collect()})
     }
     fn admit_fields(&self,fields:&[Option<C>])->R<Option<[u8;3]>>{
         // Missing contributions are never interpreted as zero.
