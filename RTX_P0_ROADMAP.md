@@ -1381,3 +1381,21 @@ Explicit residual edit also available on a current factor. Existing
 current-factor edit route retained. Physical parameter identities on
 unchanged sections are required. Full-plane analytic proof and
 machine/continuum correspondence still not kernel accepted.
+
+
+### Independent execution receipt: retained factor and local revisions
+
+Local Python exact Fraction/Q40 model rtx_border_local_model.py,
+blob 4e9fd5293e30312479cf8a83b1f0d18c5017df55: 100 fixtures x
+5 consecutive borders (500 successes, zero pivot refusals in this
+cohort), 40,500 inverse entry inclusions (lower, upper, interior
+coefficient selections), 13,500 cold inverse entry inclusions;
+100 separate finite positive transport fixtures x10 local splits,
+3,200 refined-point inclusions, 8,800 unchanged-point inclusions,
+2,000 same-witness meets. Local rtx_revision_residual_model.py,
+blob 5a15671e6478d7eff366e64db1e30ae10b78ae3d: 160 finite
+networks x5 signed emission/material/visibility changes, 6,400
+coordinate difference and new prior inclusions. Python integers
+are unbounded; exact finite reference matrices, not native i128,
+GPU or continuum qualification. Formal specialist 67ca871b contains
+the retained entry and same-witness cover algebra. No CI used.
