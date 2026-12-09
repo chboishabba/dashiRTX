@@ -968,3 +968,21 @@ Written native tests cover repeat, edit, cold equality and direct
 finite quadrature at nine points, plus invalid receiver-domain
 refusal. No native run. Adaptive multi-region receiver cuts,
 coarsening, geometry edits and physical source normalization remain.
+
+
+### Multi-demand retained receiver support and inverse incidence
+
+BoundedSparseFrontier retains a map of exact point or Q40 region demand
+keys. The shared total row cap is the existing cache limit; immutable
+moment summaries have their own cap at that limit. A new demand that
+cannot fit its entire support plan is computed but not retained (no
+partial plan). Placed source edits query the radix-3 ancestor addresses
+against the inverse map from placed source row to retained receiver
+demands. Exactly one row per retained demand becomes dirty, without
+scanning receiver trees or rebuilding charts. All affected keys are
+staged before the original grammar edit. Region release removes its
+incidence entries and support rows, retaining immutable summary memo.
+Written tests cover two simultaneous region plans, two row reopenings,
+unchanged hits, release and cold equality. Native unexecuted.
+Adaptive receiver subdivision and observation coarsening are next;
+no physical geometry edit or general visibility claim.

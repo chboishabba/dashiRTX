@@ -336,13 +336,13 @@ impl SparseMemo{
 type PlacedKey=(u32,u32,u32);
 #[derive(Clone,Copy)]
 struct EndpointRow{query:BoundedChirpQuery,weight:I,field:C}
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 enum ReceiverDemandKey{
     Point([u64;2]),
     Region([[i128;2];2]),
 }
 struct EndpointPlan{
-    endpoint:ReceiverDemandKey,rows:BTreeMap<PlacedKey,EndpointRow>,
+    rows:BTreeMap<PlacedKey,EndpointRow>,
     dirty:BTreeSet<PlacedKey>,total:C,
 }
 fn replace_sum(total:C,old:C,new:C)->R<C>{
@@ -361,7 +361,8 @@ fn replace_sum(total:C,old:C,new:C)->R<C>{
 /// continuous aperture integration. A Q40 receiver box encloses the field
 /// pointwise over that entire box, not an integrated receiver average.
 pub struct BoundedSparseFrontier{
-    source:MomentSource,memo:SparseMemo,retained:Option<EndpointPlan>,
+    source:MomentSource,memo:SparseMemo,retained:BTreeMap<ReceiverDemandKey,EndpointPlan>,
+    incidence:BTreeMap<PlacedKey,BTreeSet<ReceiverDemandKey>>,retained_rows:usize,
     center:[I;2],half:[I;2],view_center:[I;2],view_half:[I;2],
     gap:I,frequency:I,tolerance:I,
 }
@@ -386,7 +387,8 @@ impl BoundedSparseFrontier{
             gap.endpoints()[0]<=0||frequency.endpoints()[0]<=0||tolerance.endpoints()[0]<=0{
             return Err("bounded sparse geometry domain")
         }
-        Ok(Self{center,half,view_center,view_half,gap,frequency,tolerance,source,retained:None,
+        Ok(Self{center,half,view_center,view_half,gap,frequency,tolerance,source,
+            retained:BTreeMap::new(),incidence:BTreeMap::new(),retained_rows:0,
             memo:SparseMemo{entries:BTreeMap::new(),limit:cache_limit,allowance}})
     }
     pub fn generation(&self)->u64{self.source.generation()}
@@ -394,27 +396,52 @@ impl BoundedSparseFrontier{
     /// The changed ancestor IDs are new, so no stale root can be selected.
     pub fn edit_texel(&mut self,x:u32,y:u32,value:Complex)->R<DirectionalEditWork>{
         dyadic(value.re)?;dyadic(value.im)?;
-        let mut visits=0;
-        let affected=if let Some(plan)=&self.retained{
-            let span=3u32.pow(self.source.depth() as u32);
-            if x>=span||y>=span{return Err("bounded sparse edit domain")}
-            let mut found=None;let mut side=1;
-            for _ in 0..=self.source.depth(){
-                let key=(x/side*side,y/side*side,side);visits+=1;
-                if plan.rows.contains_key(&key){found=Some(key);break}
-                side*=3;
+        let span=3u32.pow(self.source.depth() as u32);
+        if x>=span||y>=span{return Err("bounded sparse edit domain")}
+        let mut visits=0;let mut affected=Vec::new();
+        // Each placed edit intersects exactly one terminal source row per
+        // retained demand. The inverse incidence avoids scanning demands
+        // or their complete cuts; all intersecting keys are staged first.
+        let mut side=1;
+        for _ in 0..=self.source.depth(){
+            let key=(x/side*side,y/side*side,side);visits+=1;
+            if let Some(demands)=self.incidence.get(&key){
+                affected.extend(demands.iter().map(|&d|(d,key)));
             }
-            Some(found.ok_or("bounded retained cover missing edit")?)
-        }else{None};
-        let edit=self.source.edit_texel(x,y,value)?;
-        if edit.new_sections>0{
-            if let (Some(plan),Some(key))=(&mut self.retained,affected){plan.dirty.insert(key);}
+            side*=3;
         }
+        let edit=self.source.edit_texel(x,y,value)?;
+        let count=if edit.new_sections>0{
+            for (d,k) in &affected{
+                self.retained.get_mut(d).expect("retained incidence").dirty.insert(*k);
+            }
+            affected.len()
+        }else{0};
         Ok(DirectionalEditWork{source_nodes:edit.new_sections,
             corrected_moments:edit.corrected_moments,ancestor_lookups:visits,
-            affected_rows:usize::from(edit.new_sections>0&&affected.is_some())})
+            affected_rows:count})
     }
-    pub fn clear_cache(&mut self){self.memo.entries.clear();self.retained=None;}
+    pub fn clear_cache(&mut self){
+        self.memo.entries.clear();self.retained.clear();self.incidence.clear();self.retained_rows=0;
+    }
+    pub fn retained_demands(&self)->usize{self.retained.len()}
+    pub fn retained_support_rows(&self)->usize{self.retained_rows}
+    /// Evict a whole receiver-box plan, preserving reusable immutable
+    /// moment summaries and all other demand plans.
+    pub fn release_region(&mut self,uv:[I;2])->bool{
+        self.release_demand(ReceiverDemandKey::Region(uv.map(I::endpoints)))
+    }
+    fn release_demand(&mut self,key:ReceiverDemandKey)->bool{
+        let Some(plan)=self.retained.remove(&key)else{return false};
+        self.retained_rows-=plan.rows.len();
+        for placed in plan.rows.keys(){
+            let remove=if let Some(demands)=self.incidence.get_mut(placed){
+                demands.remove(&key);demands.is_empty()
+            }else{false};
+            if remove{self.incidence.remove(placed);}
+        }
+        true
+    }
     /// Compatibility observation with a separate fixed support-work cap.
     pub fn observe(&mut self,uv:[f64;2],budget:usize)->R<(C,SparseChirpWork)>{
         self.observe_with_budgets(uv,1_000_000,budget)
@@ -435,7 +462,8 @@ impl BoundedSparseFrontier{
     /// Every chart uses the full world offset interval, so all receiver
     /// points in the box are enclosed by the same returned rectangle.
     /// This may be wider than a dedicated receiver Taylor chart.
-    /// It retains exactly one demand, with the same dirty-row reopening.
+    /// Retained demands share a bounded total support-row capacity and
+    /// the same inverse-incidence dirty-row reopening.
     pub fn observe_region(&mut self,uv:[I;2],support_budget:usize,budget:usize)
         ->R<(C,SparseChirpWork)>{
         let key=ReceiverDemandKey::Region(uv.map(I::endpoints));
@@ -449,8 +477,7 @@ impl BoundedSparseFrontier{
         if uv.iter().any(|x|x.endpoints()[0]< -SCALE||x.endpoints()[1]>SCALE){
             return Err("bounded sparse receiver box")
         }
-        if let Some(plan)=&mut self.retained{
-            if plan.endpoint==key{
+        if let Some(plan)=self.retained.get_mut(&key){
                 let mut w=SparseChirpWork{plan_hits:1,retained_rows:plan.rows.len(),..Default::default()};
                 let mut total=plan.total;let mut staged=Vec::with_capacity(plan.dirty.len());
                 if plan.dirty.len()>support_budget{return Err("bounded sparse replay budget")}
@@ -470,7 +497,6 @@ impl BoundedSparseFrontier{
                 }
                 plan.dirty.clear();plan.total=total;
                 w.stored_summaries=self.memo.entries.len();return Ok((total,w))
-            }
         }
         let point=[self.view_center[0].add(self.view_half[0].mul(uv[0])?)?,
             self.view_center[1].add(self.view_half[1].mul(uv[1])?)?];
@@ -478,7 +504,8 @@ impl BoundedSparseFrontier{
         let mut w=SparseChirpWork::default();
         let mut todo=vec![SourceCell{x:0,y:0,side}];
         let mut total=C::ZERO;
-        let mut rows=Some(BTreeMap::new());
+        let free_rows=self.memo.limit-self.retained_rows;
+        let mut rows=if free_rows>0{Some(BTreeMap::new())}else{None};
         while let Some(c)=todo.pop(){
             if w.support_visits>=support_budget{return Err("bounded sparse support budget")}
             w.support_visits+=1;
@@ -515,7 +542,7 @@ impl BoundedSparseFrontier{
             let field=q.complete(m.moments,m.mass,weight,zero())?;
             total=total.add(field)?;
             if let Some(r)=&mut rows{
-                if r.len()<self.memo.limit{r.insert((c.x,c.y,c.side),EndpointRow{query:q,weight,field});}
+                if r.len()<free_rows{r.insert((c.x,c.y,c.side),EndpointRow{query:q,weight,field});}
                 else{rows=None;}
             }
             w.cells+=1;if c.side==1{w.point_leaves+=1;}
@@ -524,7 +551,9 @@ impl BoundedSparseFrontier{
         debug_assert_eq!(w.support_visits,1+9*w.source_splits);
         if let Some(rows)=rows{
             w.retained_rows=rows.len();
-            self.retained=Some(EndpointPlan{endpoint:key,rows,dirty:BTreeSet::new(),total});
+            self.retained_rows+=rows.len();
+            for placed in rows.keys(){self.incidence.entry(*placed).or_default().insert(key);}
+            self.retained.insert(key,EndpointPlan{rows,dirty:BTreeSet::new(),total});
         }
         w.stored_summaries=self.memo.entries.len();Ok((total,w))
     }
@@ -533,6 +562,27 @@ impl BoundedSparseFrontier{
 mod sparse_tests{
     use super::*;
     use dashi_rtx::angular_spectrum::{DirectionalView,WaveSection};
+    #[test]fn multiple_receiver_plans_share_inverse_incidence(){
+        let source=MomentSource::new_grammar(&[WaveSection::Uniform(Complex{re:1.,im:0.})],0,2).unwrap();
+        let view=DirectionalView{center:[0.1,-0.2],half:[0.01;2],gap:1.,wavelength:0.2,tolerance:0.0001};
+        let mut b=BoundedSparseFrontier::from_source(source,[0.;2],[0.01;2],view,zero(),1000).unwrap();
+        let left=[I::new(-SCALE/4,0).unwrap(),zero()];
+        let right=[I::new(0,SCALE/4).unwrap(),zero()];
+        b.observe_region(left,1000,1000).unwrap();
+        b.observe_region(right,1000,1000).unwrap();
+        assert_eq!(b.retained_demands(),2);
+        assert_eq!(b.observe_region(left,1,0).unwrap().1.plan_hits,1);
+        assert_eq!(b.observe_region(right,1,0).unwrap().1.plan_hits,1);
+        let e=b.edit_texel(0,0,Complex{re:2.,im:0.}).unwrap();
+        assert_eq!(e.affected_rows,2);assert_eq!(e.ancestor_lookups,3);
+        let (l,w)=b.observe_region(left,1,1000).unwrap();assert_eq!(w.refreshed_rows,1);
+        let (r,w)=b.observe_region(right,1,1000).unwrap();assert_eq!(w.refreshed_rows,1);
+        assert!(b.release_region(left));assert!(!b.release_region(left));
+        assert_eq!(b.retained_demands(),1);
+        b.clear_cache();assert_eq!(b.retained_support_rows(),0);
+        assert_eq!(b.observe_region(left,1000,1000).unwrap().0,l);
+        assert_eq!(b.observe_region(right,1000,1000).unwrap().0,r);
+    }
     #[test]fn uniform_receiver_box_and_revision_local_replay(){
         let source=MomentSource::new_grammar(&[WaveSection::Uniform(Complex{re:1.,im:0.})],0,1).unwrap();
         let view=DirectionalView{center:[0.1,-0.2],half:[0.01;2],gap:1.,wavelength:0.2,tolerance:0.0001};
