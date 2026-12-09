@@ -926,6 +926,11 @@ pub enum CieSupport{
 }
 impl Cie1931Samples{
     pub const BINS:usize=471;
+    /// Byte-pinned CIE 2019 table, separately licensed CC BY-SA 4.0.
+    /// See native/data/README.md; verify checksum in the release preflight.
+    pub fn bundled()->Result<Self,&'static str>{
+        Self::parse_csv(include_str!("../data/CIE_xyz_1931_2deg.csv"))
+    }
     pub fn parse_csv(csv:&str)->Result<Self,&'static str>{
         if csv.len()>128_000{return Err("CIE table extent")}
         let mut rows:[Vec<EnergyInterval>;3]=std::array::from_fn(|_|Vec::with_capacity(Self::BINS));
@@ -1007,5 +1012,28 @@ mod cie_sample_tests{
         assert_eq!(point.observe_xyz(&source,&[],&[],1u128<<80).unwrap()[0].endpoints(),(DISPLAY_SCALE,DISPLAY_SCALE));
         assert_eq!(cell.observe_xyz(&source,&[],&[],1u128<<80).unwrap()[0].endpoints(),(0,DISPLAY_SCALE));
         assert!(point.observe_xyz(&source,&[],&[],0).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod bundled_cie_tests{
+    use super::*;
+    #[test]fn official_table_and_normalized_point(){
+        let table=Cie1931Samples::bundled().unwrap();
+        // CIE metadata sample row at 479 nm, exact decimal strings.
+        for (j,s) in ["0.104297900000","0.1334528000000","0.856619300000"].iter().enumerate(){
+            assert_eq!(table.rows[j][119],decimal_coefficient(s).unwrap());
+        }
+        let o=table.compile(CieSupport::PointSamples,&[]).unwrap();
+        let mut energy=vec![EnergyInterval::exact(0);471];
+        energy[119]=EnergyInterval::exact(1u128<<80);
+        let xyz=o.observe_xyz(&energy,&[],&[],1u128<<80).unwrap();
+        for j in 0..3{assert_eq!(xyz[j],table.rows[j][119]);}
+        let c=table.compile(CieSupport::HalfNmCells,&[]).unwrap()
+            .observe_xyz(&energy,&[],&[],1u128<<80).unwrap();
+        for j in 0..3{
+            assert!(c[j].low<=xyz[j].low&&xyz[j].high<=c[j].high);
+        }
     }
 }
