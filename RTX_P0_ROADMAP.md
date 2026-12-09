@@ -1224,3 +1224,33 @@ counters are independent of directional chart counters.
 Written dark-source prior test and exact 3-4-5 compressed path
 phase test. Native unexecuted. This is a conservative physical
 prior, not arbitrary source or geometry compression optimality.
+
+
+## Executed independent compressed geometry and passive-network model
+
+Local Python Fraction source native/tests/rtx_compressed_model.py
+(blob 0f996e5bd97c16e52a02e4f3cb6aa09c464720b2) exercised 1,944
+exact rational corridor vs sequential traversal fixtures; direct
+large positive/negative counts 333,333 and 333,000; 500 binary
+matrix powers, 500 real adjugate solves and 500 residual bounds.
+One million invariant blocks use 26 matrix products in the model.
+
+Local Python Fraction source native/tests/rtx_passive_prior_model.py
+(blob 40e06f69a4d062f3c4313927704c20de0e96decd) exercised 18,850
+SCC reachability comparisons on 300 random graphs; 80 finite
+12-state networks, 1,200 edits, 1,280 exact cold equalities;
+1,746 local component solves vs 7,200 cold component solves
+for the edit cohort; 2,000 rational RS magnitude majorant
+checks and 500 per-source revision invalidation checks.
+Counts exclude geometry, allocation, interval bit-complexity,
+presentation and native execution; no runtime speedup claim.
+Both committed blobs checked against the executed local Git hashes.
+
+Current native P0: compressed restricted mirror geometry and direct
+returns, physical passive uniform-patch coupling, SCC-local reuse,
+common phase sections and actual persistent CIE admission now source
+written. Remaining general oriented geometry/path discovery, arbitrary
+SCC solver, spatial/angular closure residuals, calibrated physical
+phase/radiometry, geometry-revision support and selective acquisition
+of unresolved physical coefficients. Native/kernel acceptance and
+resident Vulkan matched-quality timing remain outstanding.
