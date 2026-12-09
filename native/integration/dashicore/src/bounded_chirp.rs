@@ -227,7 +227,7 @@ mod tests{
 
 // The existing MomentSource owns placement, immutable node identity and
 // copy-on-write edits. The bounded carrier retains only derived summaries.
-use dashi_rtx::angular_spectrum::{MomentSource,WaveSection,SourceCell,DirectionalFrontier,DirectionalEditWork,Complex};
+use dashi_rtx::angular_spectrum::{MomentSource,WaveSection,DirectionalFrontier,DirectionalEditWork,Complex};
 
 /// Enclose the exact real represented by a finite binary64 value, not
 /// an unknown physical value that was previously rounded to binary64.
@@ -244,6 +244,20 @@ fn dyadic(v:f64)->R<I>{
         let d=1i128<<(-shift);I::new(mant/d,mant/d+i128::from(mant%d!=0))?
     };
     if bits>>63!=0{a.neg()}else{Ok(a)}
+}
+/// Reciprocal of the exact positive binary64 wavelength, rounded only
+/// at the final frequency. Rounding a submicrometre wavelength first
+/// would magnify a single Q40 length unit into many carrier turns.
+fn reciprocal_dyadic(v:f64)->R<I>{
+    if !v.is_finite()||v<=0.{return Err("bounded wavelength")}
+    let bits=v.to_bits();let e=((bits>>52)&2047) as i32;
+    if e==0{return Err("bounded wavelength range")}
+    let mant=((bits&((1u64<<52)-1))|(1u64<<52)) as i128;
+    let shift=1023+52+40-e;
+    if shift>=127{return Err("bounded frequency range")}
+    if shift<0{return I::new(0,1)}
+    let n=1i128<<shift;
+    I::new(n/mant,n/mant+i128::from(n%mant!=0))
 }
 fn dyadic_pair(a:[f64;2])->R<[I;2]>{Ok([dyadic(a[0])?,dyadic(a[1])?])}
 
@@ -327,7 +341,7 @@ impl BoundedSparseFrontier{
         let (center,half)=frontier.root_placement();let v=frontier.view();
         Ok(Self{center:dyadic_pair(center)?,half:dyadic_pair(half)?,
             view_center:dyadic_pair(v.center)?,view_half:dyadic_pair(v.half)?,
-            gap:dyadic(v.gap)?,frequency:one().quotient(dyadic(v.wavelength)?)?,
+            gap:dyadic(v.gap)?,frequency:reciprocal_dyadic(v.wavelength)?,
             tolerance:dyadic(v.tolerance)?,frontier,
             memo:SparseMemo{entries:BTreeMap::new(),limit:cache_limit,allowance}})
     }
@@ -373,6 +387,8 @@ mod sparse_tests{
     use dashi_rtx::angular_spectrum::{DirectionalView,WaveSection};
     #[test]fn exact_dyadic_and_immutable_source_reuse(){
         assert_eq!(dyadic(0.5).unwrap().endpoints(),[SCALE/2;2]);
+        assert_eq!(reciprocal_dyadic(0.5).unwrap().endpoints(),[2*SCALE;2]);
+        let [l,h]=reciprocal_dyadic(400e-9).unwrap().endpoints();assert!(h-l<=1);
         assert_eq!(dyadic(-f64::from_bits(1)).unwrap().endpoints(),[-1,0]);
         let source=MomentSource::new(&[WaveSection::Uniform(Complex{re:1.,im:0.})],0,4,0).unwrap();
         let h=0.0001;
