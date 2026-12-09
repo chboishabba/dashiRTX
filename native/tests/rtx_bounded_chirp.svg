@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="630" viewBox="0 0 1080 630" role="img" aria-labelledby="title desc">
+  <title id="title">Numerical enclosures retain visible-light directional propagation</title>
+  <desc id="desc">Six bounded geometry model errors for red, green and violet light at two patch sizes, followed by the route from enclosed phase to a calibrated standard observer and exact display admission.</desc>
+  <rect width="1080" height="630" fill="#f6f8fb"/>
+  <g font-family="sans-serif" fill="#192b3d">
+    <text x="40" y="45" font-size="27" font-weight="bold">Retain the wave, bound the arithmetic</text>
+    <text x="40" y="75" font-size="16">10 m gap and 10 m transverse offset · finite scalar optical model · Q40 arithmetic</text>
+    <rect x="40" y="100" width="1000" height="326" rx="10" fill="white" stroke="#c4cfda"/>
+    <text x="64" y="133" font-size="18" font-weight="bold">1. Does the retained chirp meet the physical kernel tolerance?</text>
+    <text x="64" y="157" font-size="14">Bars show the sufficient normalized kernel bound, not measured colour error or runtime.</text>
+    <rect x="235" y="174" width="640" height="196" fill="#f3f6f9"/>
+    <path d="M875 168V378" stroke="#a94e22" stroke-width="3" stroke-dasharray="6 4"/>
+    <text x="887" y="185" font-size="14" fill="#a94e22" font-weight="bold">0.001 limit</text>
+    <g font-size="15">
+      <text x="64" y="201">400 nm · violet</text><rect x="235" y="180" width="582.32" height="16" fill="#7754a7"/><rect x="235" y="201" width="129.37" height="10" fill="#7754a7" opacity="0.46"/><text x="806" y="193" text-anchor="end" fill="white">0.000910</text><text x="374" y="211">0.000202</text>
+      <text x="64" y="264">550 nm · green</text><rect x="235" y="243" width="423.54" height="16" fill="#287c6a"/><rect x="235" y="264" width="94.09" height="10" fill="#287c6a" opacity="0.46"/><text x="667" y="256">0.000662</text><text x="340" y="274">0.000147</text>
+      <text x="64" y="327">700 nm · red</text><rect x="235" y="306" width="332.80" height="16" fill="#bd5a50"/><rect x="235" y="327" width="73.94" height="10" fill="#bd5a50" opacity="0.46"/><text x="577" y="319">0.000520</text><text x="319" y="337">0.000116</text>
+      <rect x="235" y="390" width="24" height="14" fill="#465d75"/><text x="267" y="402">1 mm half-width</text><rect x="460" y="392" width="24" height="10" fill="#465d75" opacity="0.46"/><text x="492" y="402">0.5 mm half-width</text>
+    </g>
+    <rect x="40" y="444" width="1000" height="148" rx="10" fill="white" stroke="#c4cfda"/>
+    <text x="64" y="475" font-size="18" font-weight="bold">2. The same bounded field can reach an exact display decision</text>
+    <g font-size="14" text-anchor="middle">
+      <rect x="65" y="499" width="200" height="49" rx="6" fill="#e9eef5"/><text x="165" y="519">Bounded geometry</text><text x="165" y="537">and source phase</text>
+      <rect x="310" y="499" width="200" height="49" rx="6" fill="#e9eef5"/><text x="410" y="519">Selected Fourier</text><text x="410" y="537">or charged direct fold</text>
+      <rect x="555" y="499" width="200" height="49" rx="6" fill="#e9eef5"/><text x="655" y="519">Coherent energy</text><text x="655" y="537">and CIE XYZ</text>
+      <rect x="800" y="499" width="215" height="49" rx="6" fill="#e3f0ed"/><text x="907" y="519">sRGB code admission</text><text x="907" y="537">or explicit refusal</text>
+      <path d="M267 523H303M512 523H548M757 523H793" fill="none" stroke="#526c83" stroke-width="2"/><path d="M303 523l-7 -5v10zM548 523l-7 -5v10zM793 523l-7 -5v10z" fill="#526c83"/>
+    </g>
+    <text x="64" y="575" font-size="13">The standard observer is byte-pinned; physical source units, spectral quadrature and white normalization remain explicit.</text>
+    <text x="40" y="615" font-size="13" fill="#526c83">Independent model evidence; native compiler, formal kernel and GPU acceptance remain outstanding.</text>
+  </g>
+</svg>
