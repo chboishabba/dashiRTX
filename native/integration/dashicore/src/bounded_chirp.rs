@@ -748,6 +748,25 @@ pub struct SpectralReceiver{
     diffuse:Vec<EnergyInterval>,mode_weights:Vec<u128>,diffuse_generation:u64,
     revision:u64,retained:BTreeMap<[[i128;2];2],RetainedSpectralRegion>,cache_slots:usize,
 }
+/// Independent bounded acquisition reservations for one mixed point.
+/// The same physical receiver/phase chart and complete spectral
+/// contribution ownership are explicit caller premises.
+#[derive(Clone,Copy,Debug)]
+pub struct MixedPointBudget{
+    pub coarse_per_source:usize,pub coherent_fields:usize,
+    pub support_per_field:usize,pub summaries_per_field:usize,
+    pub diffuse_probes:usize,pub diffuse_splits:usize,pub nodes_per_probe:usize,
+}
+#[derive(Default,Debug)]
+pub struct MixedPointWork{
+    pub observer_tests:usize,pub coherent:SpectralReceiverWork,
+    pub diffuse:super::bounded_material::SurfaceColourWork,
+}
+#[derive(Debug)]
+pub struct MixedPointReceipt{
+    pub code:Option<[u8;3]>,pub work:MixedPointWork,
+    pub coherent_generations:Vec<u64>,pub diffuse_generations:Vec<u64>,
+}
 struct RetainedSpectralRegion{
     fields:Vec<Option<(u64,C)>>,code:Option<(u64,[u8;3])>,
 }
@@ -794,6 +813,144 @@ impl SpectralReceiver{
         let generation=self.diffuse_generation.checked_add(1).ok_or("spectral diffuse generation")?;
         let revision=self.revision.checked_add(1).ok_or("spectral receiver revision")?;
         self.diffuse=diffuse;self.diffuse_generation=generation;self.revision=revision;Ok(())
+    }
+    /// One physical observation of persistent diffuse surface sections,
+    /// acquired coherent source fields, and optional fixed coherent
+    /// endpoint receipts (e.g. compressed specular/Jones path outputs).
+    /// Base diffuse energy in this owner is additional background, NOT
+    /// a duplicate of the supplied bands. All gains and mode weights
+    /// use common calibrated detector units; same mode IDs interfere.
+    /// The caller binds the hitscan position to the normalized coherent
+    /// receiver chart. No implicit spatial/frame/spectral registration.
+    /// Mixed codes are NEVER stored as this owner's standard diffuse
+    /// admissions. Only its generation-checked coherent bounds persist.
+    pub fn acquire_mixed_point(&mut self,
+        bands:&mut [super::bounded_material::SurfaceBand],plane:usize,point:[i64;2],
+        uv:[I;2],fixed:&[BoundedEndpoint],budget:MixedPointBudget)->R<MixedPointReceipt>{
+        if bands.len()>4096||fixed.len().checked_add(self.sources.len()).filter(|&n|n<=1_000_000).is_none()||
+            fixed.iter().any(|f|f.bin>=Cie1931Samples::BINS||f.mode>=self.mode_weights.len())||
+            budget.coarse_per_source>16_000_000||budget.coherent_fields>4096||
+            budget.support_per_field==0||budget.support_per_field>1_000_000||
+            budget.summaries_per_field>16_000_000||budget.diffuse_probes>4096||
+            budget.diffuse_splits>64||budget.nodes_per_probe==0||budget.nodes_per_probe>8191||
+            uv.iter().any(|v|{let [l,h]=v.endpoints();l!=h||l< -SCALE||h>SCALE}){
+            return Err("mixed point domain or budget")
+        }
+        self.sources.len().checked_mul(budget.coarse_per_source).ok_or("mixed coarse budget")?;
+        budget.coherent_fields.checked_mul(budget.support_per_field).ok_or("mixed support budget")?;
+        budget.coherent_fields.checked_mul(budget.summaries_per_field).ok_or("mixed summary budget")?;
+        let key=uv.map(I::endpoints);
+        let generations:Vec<u64>=self.sources.iter().map(|s|s.frontier.generation()).collect();
+        let mut work=MixedPointWork::default();
+        let mut fields=vec![None::<C>;self.sources.len()];
+        let mut diffuse=bands.iter().map(|b|b.observe_density(plane,point)).collect::<R<Vec<_>>>()?;
+        let standard_code=self.retained.get(&key).and_then(|r|r.code)
+            .filter(|(revision,_)|*revision==self.revision).map(|(_,code)|code);
+        if let Some(old)=self.retained.get(&key){
+            for (i,f) in old.fields.iter().enumerate(){
+                if let Some((g,z))=*f{if g==generations[i]{
+                    fields[i]=Some(z);work.coherent.retained_field_hits+=1;
+                }}
+            }
+        }
+        for (i,s) in self.sources.iter_mut().enumerate(){
+            if fields[i].is_some(){continue}
+            if let Some((g,z))=s.coarse{if g==generations[i]{
+                fields[i]=Some(z);work.coherent.coarse_hits+=1;continue
+            }}
+            work.coherent.coarse_attempts+=1;work.coherent.coarse_reserved+=budget.coarse_per_source;
+            match s.frontier.coarse_field_bound(budget.coarse_per_source){
+                Ok((z,w))=>{
+                    work.coherent.coarse_summaries+=w.summaries;
+                    fields[i]=Some(z);s.coarse=Some((generations[i],z));
+                },
+                Err(_)=>work.coherent.coarse_failures+=1,
+            }
+        }
+        let mut tried=vec![false;self.sources.len()];
+        let mut probed=vec![false;bands.len()];
+        let mut hints=vec![None;bands.len()];
+        let mut node_budgets=vec![1usize;bands.len()];
+        let mut prefer_coherent=true;
+        let code=loop{
+            let mut energy=self.diffuse.clone();
+            let mut diffuse_scores=Vec::with_capacity(bands.len());
+            for (band,&z) in bands.iter().zip(&diffuse){
+                let e=band.detector_energy_q80(z)?;
+                let (l,h)=e.endpoints();diffuse_scores.push(h-l);
+                energy[band.bin()]=energy[band.bin()].add(e)?;
+            }
+            let missing=fields.iter().any(Option::is_none);
+            if !missing{
+                let mut endpoints=fixed.to_vec();
+                for (s,f) in self.sources.iter().zip(&fields){
+                    endpoints.push(CertifiedDelayPlan::endpoint(s.bin,s.mode,f.expect("complete mixed field"))?);
+                }
+                work.observer_tests+=1;
+                if let Some(code)=self.observer.admit_d65_srgb(&energy,&self.mode_weights,&endpoints,
+                    CertifiedDelayPlan::ENERGY_DEN)?{break Some(code)}
+            }
+            let coherent_choice=if work.coherent.field_attempts<budget.coherent_fields{
+                (0..fields.len()).filter(|&i|!tried[i]&&(!missing||fields[i].is_none())).max_by_key(|&i|{
+                    match fields[i]{
+                        None=>(true,u128::MAX),
+                        Some(z)=>{
+                            let [l,h]=z.re.endpoints();let [m,n]=z.im.endpoints();
+                            (false,h.abs_diff(l).saturating_add(n.abs_diff(m))
+                                .saturating_mul(self.mode_weights[self.sources[i].mode]))
+                        }
+                    }
+                })
+            }else{None};
+            // Missing coherent contributions must be acquired before any
+            // admission is possible. Otherwise alternate independent
+            // refinement owners; score only within each physical kind.
+            let probe=if work.diffuse.probes<budget.diffuse_probes{
+                (0..bands.len()).filter(|&i|!probed[i]).max_by_key(|&i|diffuse_scores[i])
+            }else{None};
+            let split=if work.diffuse.splits<budget.diffuse_splits{
+                (0..bands.len()).filter(|&i|hints[i].is_some()).max_by_key(|&i|diffuse_scores[i])
+            }else{None};
+            if missing&&coherent_choice.is_none(){break None}
+            if let Some(i)=coherent_choice.filter(|_|missing||prefer_coherent||probe.is_none()&&split.is_none()){
+                tried[i]=true;prefer_coherent=false;
+                work.coherent.field_attempts+=1;work.coherent.support_reserved+=budget.support_per_field;
+                work.coherent.summaries_reserved+=budget.summaries_per_field;
+                let s=&mut self.sources[i];
+                match s.frontier.observe_region(uv,budget.support_per_field,budget.summaries_per_field){
+                    Ok((z,w))=>{
+                        work.coherent.field_plan_hits+=w.plan_hits;work.coherent.support_visits+=w.support_visits;
+                        work.coherent.refreshed_rows+=w.refreshed_rows;work.coherent.summaries+=w.summaries;
+                        let aligned=z.mul(s.phase)?;
+                        fields[i]=Some(match fields[i]{Some(old)=>intersect_same_field(old,aligned)?,None=>aligned});
+                    },
+                    Err(_)=>work.coherent.field_failures+=1,
+                }
+                continue
+            }
+            if let Some(i)=probe{
+                let nodes=node_budgets[i].min(budget.nodes_per_probe);
+                let (z,hint,w)=bands[i].surface_mut().probe_hierarchical(plane,point,nodes,0)?;
+                let [l,h]=diffuse[i].endpoints();let [m,n]=z.endpoints();
+                diffuse[i]=I::new(l.max(m),h.min(n))?;hints[i]=hint;
+                probed[i]=w.hierarchy_open==0||nodes>=budget.nodes_per_probe;
+                node_budgets[i]=(2*nodes+1).min(budget.nodes_per_probe);
+                work.diffuse.probes+=1;work.diffuse.record(w);prefer_coherent=true;continue
+            }
+            if let Some(i)=split{
+                let j=hints[i].take().expect("mixed surface split");
+                let w=bands[i].surface_mut().refine_virtual(j,budget.nodes_per_probe.min(7),0)?;
+                let z=bands[i].observe_density(plane,point)?;
+                let [l,h]=diffuse[i].endpoints();let [m,n]=z.endpoints();
+                diffuse[i]=I::new(l.max(m),h.min(n))?;
+                probed[i]=false;node_budgets[i]=1;
+                work.diffuse.splits+=1;work.diffuse.record(w);prefer_coherent=true;continue
+            }
+            break None
+        };
+        self.retain_region(key,&fields,&generations,standard_code);
+        Ok(MixedPointReceipt{code,work,coherent_generations:generations,
+            diffuse_generations:bands.iter_mut().map(|b|b.surface_mut().generation()).collect()})
     }
     fn admit_fields(&self,fields:&[Option<C>])->R<Option<[u8;3]>>{
         // Missing contributions are never interpreted as zero.
@@ -969,6 +1126,35 @@ impl SpectralReceiver{
 mod sparse_tests{
     use super::*;
     use dashi_rtx::angular_spectrum::{DirectionalView,WaveSection};
+    #[test]fn mixed_surface_and_coherent_observation_uses_original_energy_owner(){
+        use dashi_rtx::operator_chart::{CieSupport,EnergyInterval};
+        use dashi_rtx::region_transfer::Rect;
+        use super::super::bounded_material::{SurfaceSection,SurfaceSectionResident,SurfaceBand};
+        let p=Rect{lo:[0,0],hi:[8,8]};
+        let a=SurfaceSection{plane:0,rect:p,emission:zero(),reflectance:zero()};
+        let b=SurfaceSection{plane:1,..a};
+        let (s,_)=SurfaceSectionResident::new(a,b,16,vec![],0,1,100).unwrap();
+        let mut bands=[SurfaceBand::new(140,one(),s).unwrap()];
+        let table=Cie1931Samples::bundled().unwrap();
+        let observer=table.compile(CieSupport::PointSamples,&[]).unwrap();
+        let mut receiver=SpectralReceiver::new(vec![],observer,
+            vec![EnergyInterval::exact(0);Cie1931Samples::BINS],vec![1]).unwrap();
+        let budget=MixedPointBudget{coarse_per_source:0,coherent_fields:0,support_per_field:1,
+            summaries_per_field:0,diffuse_probes:0,diffuse_splits:0,nodes_per_probe:1};
+        let positive=CertifiedDelayPlan::endpoint(140,0,real(one())).unwrap();
+        let negative=CertifiedDelayPlan::endpoint(140,0,real(one().neg().unwrap())).unwrap();
+        let result=receiver.acquire_mixed_point(&mut bands,1,[2,2],[zero();2],
+            &[positive,negative],budget).unwrap();
+        assert_eq!(result.code,Some([0;3]));assert_eq!(result.work.observer_tests,1);
+        assert_eq!(result.work.diffuse.probes,0);
+        let old=receiver.acquire([zero();2],1,0,1,0).unwrap();
+        assert_eq!(old.patches[0].code,Some([0;3]));
+        let result=receiver.acquire_mixed_point(&mut bands,1,[2,2],[zero();2],
+            &[positive],budget).unwrap();
+        assert_ne!(result.code,Some([0;3]));
+        // No mixed terminal code contaminates the standard observation.
+        assert_eq!(receiver.acquire([zero();2],1,0,1,0).unwrap().patches[0].code,Some([0;3]));
+    }
     #[test]fn concrete_spectral_receiver_and_phase_sections(){
         use dashi_rtx::operator_chart::CieSupport;
         let make=||{

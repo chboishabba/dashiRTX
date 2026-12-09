@@ -1522,3 +1522,28 @@ native tests include nonparallel mass, full occlusion, backface,
 normal and oblique incidence, TIR and shared-ray frame checks.
 Analytic planar mass bound and geometric continuum correspondence
 remain proof obligations; native compiler unavailable.
+
+
+### One mixed diffuse/coherent point admission
+
+SpectralReceiver::acquire_mixed_point uses the same original CIE
+observer with additional physical SurfaceBand diffuse fields,
+generation-checked coherent sparse frontier fields, optional fixed
+coherent endpoints (compressed specular/Jones receipts) and the
+owner's existing additional diffuse background. SurfaceBand
+explicit gain and exact Q40->Q80 energy regrid; never interpret
+diffuse energy as complex amplitude. Reuse original checked
+EnergyInterval addition (made public to repair the existing
+cross-crate private method call). All coherent fields of a common
+bin/mode sum before power via original collect_energy_bounds.
+Missing fields never zero. Try complete coarse/retained field
+enclosures first, then acquire missing coherent fields or alternate
+bounded coherent and diffuse refinement; actual CIE admission is
+the only terminal. Diffuse uses retained hierarchical point cuts
+and bounded virtual splits. Independent per-owner reservations.
+Mixed codes never become standard SpectralReceiver cached codes;
+retained coherent bounds remain reusable. Caller binds common
+physical receiver chart, complete source ownership, mode/phase
+identity and radiometric units; not full automatic scene coupling.
+Written native test covers coherent cancellation, no work on dark
+diffuse and isolation from standard observation cache. Unexecuted.

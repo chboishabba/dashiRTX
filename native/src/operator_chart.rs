@@ -638,7 +638,8 @@ impl EnergyInterval{
     }
     pub fn exact(x:u128)->Self{Self{low:x,high:x}}
     pub fn endpoints(self)->(u128,u128){(self.low,self.high)}
-    fn add(self,b:Self)->Result<Self,&'static str>{
+    /// Checked addition of nonnegative energy in the SAME numerator units.
+    pub fn add(self,b:Self)->Result<Self,&'static str>{
         Self::new(spectral_add(self.low,b.low)?,spectral_add(self.high,b.high)?)
     }
     fn scale(self,w:u128)->Result<Self,&'static str>{

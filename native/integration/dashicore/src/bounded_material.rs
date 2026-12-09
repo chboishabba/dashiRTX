@@ -1150,6 +1150,20 @@ impl SurfaceBand{
         Ok(Self{bin,gain,surface})
     }
     pub fn surface_mut(&mut self)->&mut SurfaceSectionResident{&mut self.surface}
+    pub fn bin(&self)->usize{self.bin}
+    pub fn observe_density(&self,plane:usize,point:[i64;2])->R<I>{self.surface.observe(plane,point)}
+    /// Explicit calibrated gain maps Q40 radiosity density into Q40
+    /// detector energy, then exactly regrids to the original Q80
+    /// coherent-energy units. No energy-to-amplitude conversion.
+    pub fn detector_energy_q80(&self,density:I)->R<dashi_rtx::operator_chart::EnergyInterval>{
+        let [l,h]=density.mul(self.gain)?.endpoints();
+        let scale=SCALE as u128;
+        let l=u128::try_from(l).map_err(|_|"surface detector energy")?
+            .checked_mul(scale).ok_or("surface detector energy range")?;
+        let h=u128::try_from(h).map_err(|_|"surface detector energy")?
+            .checked_mul(scale).ok_or("surface detector energy range")?;
+        dashi_rtx::operator_chart::EnergyInterval::new(l,h)
+    }
 }
 #[derive(Default,Debug)]
 pub struct SurfaceColourWork{
@@ -1161,7 +1175,7 @@ pub struct SurfaceColourWork{
     pub cut_hits:usize,pub cut_refreshed_terms:usize,pub cut_restarts:usize,
 }
 impl SurfaceColourWork{
-    fn record(&mut self,w:SurfaceSectionWork){
+    pub(crate) fn record(&mut self,w:SurfaceSectionWork){
         self.acquired_pairs+=w.acquired_pairs;self.reused_pairs+=w.reused_pairs;
         self.kernel_cells+=w.kernel_cells;self.blocker_tests+=w.blocker_tests;
         self.block_products+=w.block_products;self.local_terms+=w.local_terms;
