@@ -646,18 +646,8 @@ impl SpectralObserver{
     pub fn observe_bounds(&self,diffuse:&[EnergyInterval],mode_weights:&[u128],
         fields:&[BoundedEndpoint],energy_den:u128)
         ->Result<(Vec<EnergyInterval>,u128),&'static str>{
-        if diffuse.len()!=self.bins||energy_den==0||mode_weights.len()>1_000_000||
-            fields.len()>1_000_000{return Err("bounded observer domain")}
-        let mut energy=diffuse.to_vec();
-        let mut sums=BTreeMap::<(usize,usize),WaveBox>::new();
-        for f in fields{
-            if f.bin>=self.bins||f.mode>=mode_weights.len(){return Err("bounded endpoint index")}
-            let a=sums.entry((f.bin,f.mode)).or_insert(WaveBox::exact(crate::wave_chart::Wave::ZERO));
-            *a=a.add(f.field)?;
-        }
-        for ((bin,mode),a) in sums{
-            energy[bin]=energy[bin].add(a.power()?.scale(mode_weights[mode])?)?;
-        }
+        if energy_den==0{return Err("bounded energy denominator")}
+        let energy=collect_energy_bounds(self.bins,diffuse,mode_weights,fields)?;
         let den=spectral_mul(self.denominator,energy_den)?;
         let rows=self.rows.iter().map(|r|r.iter().zip(&energy).try_fold(EnergyInterval::exact(0),
             |a,(&w,&b)|a.add(b.scale(w)?))).collect::<Result<Vec<_>,_>>()?;
@@ -856,5 +846,166 @@ mod pulled_spectral_tests{
             PulledSpectralEndpoint{source_error:&error,..demands[1]}];
         let (v,d,_)=o.observe_pulled(&[EnergyInterval::exact(0);2],&[1],&d2,64).unwrap();
         assert_eq!(admit_linear_srgb(v.try_into().unwrap(),d).unwrap(),None);
+    }
+}
+
+
+// One common coherent-energy owner for exact detector and sampled CIE
+// consumers. The physical producer supplies common units and mode identity.
+fn collect_energy_bounds(bins:usize,diffuse:&[EnergyInterval],mode_weights:&[u128],
+    fields:&[BoundedEndpoint])->Result<Vec<EnergyInterval>,&'static str>{
+    if diffuse.len()!=bins||mode_weights.len()>1_000_000||fields.len()>1_000_000{
+        return Err("bounded observer domain")
+    }
+    let mut energy=diffuse.to_vec();
+    let mut sums=BTreeMap::<(usize,usize),WaveBox>::new();
+    for f in fields{
+        if f.bin>=bins||f.mode>=mode_weights.len(){return Err("bounded endpoint index")}
+        let a=sums.entry((f.bin,f.mode)).or_insert(WaveBox::exact(crate::wave_chart::Wave::ZERO));
+        *a=a.add(f.field)?;
+    }
+    for ((bin,mode),a) in sums{
+        energy[bin]=energy[bin].add(a.power()?.scale(mode_weights[mode])?)?;
+    }
+    Ok(energy)
+}
+impl EnergyInterval{
+    /// Unclipped rational regrid. In contrast to display_grid, XYZ and
+    /// physical energy may exceed one. Integer part is preserved.
+    /// Avoids denominator blowup when Q80 coherent energy is multiplied
+    /// by colour matching rows and the signed XYZ matrix.
+    pub fn regrid_q40(self,den:u128)->Result<Self,&'static str>{
+        if den==0{return Err("energy denominator")}
+        let split=|v:u128|->Result<(u128,u128),&'static str>{
+            let whole=spectral_mul(v/den,DISPLAY_SCALE)?;
+            let (a,b)=display_grid(v%den,den)?;
+            Ok((spectral_add(whole,a)?,spectral_add(whole,b)?))
+        };
+        Self::new(split(self.low)?.0,split(self.high)?.1)
+    }
+}
+
+/// Exact decimal parser for published, nonnegative colour matching
+/// coefficients (including scientific notation). Refuses unsupported
+/// precision rather than parsing through f64. No claim of source identity
+/// from structure alone; use the adjacent pinned SHA-256 verifier.
+fn decimal_coefficient(s:&str)->Result<EnergyInterval,&'static str>{
+    let mut parts=s.trim().split(|c|c=='e'||c=='E');
+    let m=parts.next().ok_or("CIE decimal")?;
+    let exp=match parts.next(){None=>0,Some(e)=>e.parse::<i32>().map_err(|_|"CIE exponent")?};
+    if parts.next().is_some()||!(-38..=38).contains(&exp){return Err("CIE exponent")}
+    let mut number=0u128;let mut fraction=0i32;let mut dot=false;let mut digits=0;
+    for ch in m.bytes(){
+        if ch==b'.'&&!dot{dot=true;continue}
+        if !ch.is_ascii_digit(){return Err("CIE decimal")}
+        digits+=1;
+        number=spectral_add(spectral_mul(number,10)?,(ch-b'0') as u128)?;
+        if dot{fraction+=1;}
+        if digits>38{return Err("CIE precision")}
+    }
+    if digits==0{return Err("CIE decimal")}
+    let p=exp-fraction;
+    if !(-38..=38).contains(&p){return Err("CIE precision")}
+    let d=10u128.checked_pow(p.unsigned_abs()).ok_or("CIE decimal scale")?;
+    let (n,den)=if p>=0{(spectral_mul(number,d)?,1)}else{(number,d)};
+    EnergyInterval::exact(n).regrid_q40(den)
+}
+
+/// CIE 1931 2-degree 360..830 nm, integer wavelength sample grid.
+/// Source: CIE 018:2019 Table 6, DOI 10.25039/CIE.DS.xvudnb9b.
+/// Shape validation is NOT checksum validation.
+pub struct Cie1931Samples{rows:[Vec<EnergyInterval>;3]}
+#[derive(Clone,Copy,Debug)]
+pub enum CieSupport{
+    /// Each input bin is energy at the exact tabulated wavelength.
+    PointSamples,
+    /// Integrated energy over centered 1 nm cells. For the published
+    /// piecewise-linear interpolation, the matching function lies in
+    /// the hull of adjacent samples (zero outside the table).
+    HalfNmCells,
+}
+impl Cie1931Samples{
+    pub const BINS:usize=471;
+    pub fn parse_csv(csv:&str)->Result<Self,&'static str>{
+        if csv.len()>128_000{return Err("CIE table extent")}
+        let mut rows:[Vec<EnergyInterval>;3]=std::array::from_fn(|_|Vec::with_capacity(Self::BINS));
+        for (i,line) in csv.lines().enumerate(){
+            if i>=Self::BINS{return Err("CIE wavelength extent")}
+            let mut cells=line.split(',');
+            let nm=cells.next().ok_or("CIE wavelength")?.trim().parse::<usize>().map_err(|_|"CIE wavelength")?;
+            if nm!=360+i{return Err("CIE wavelength grid")}
+            for row in &mut rows{
+                row.push(decimal_coefficient(cells.next().ok_or("CIE row extent")?)?);
+            }
+            if cells.next().is_some(){return Err("CIE row extent")}
+        }
+        if rows[0].len()!=Self::BINS{return Err("CIE incomplete table")}
+        Ok(Self{rows})
+    }
+    pub fn compile(&self,support:CieSupport,chain:&[SpectralStage<'_>])
+      ->Result<Cie1931Observer,&'static str>{
+        let mut lo=vec![Vec::new();3];let mut hi=lo.clone();
+        for (j,row) in self.rows.iter().enumerate(){
+            for i in 0..Self::BINS{
+                let mut v=row[i];
+                if matches!(support,CieSupport::HalfNmCells){
+                    for k in [i.checked_sub(1),i.checked_add(1).filter(|&x|x<Self::BINS)]{
+                        let w=k.map_or(EnergyInterval::exact(0),|k|row[k]);
+                        v=EnergyInterval::new(v.low.min(w.low),v.high.max(w.high))?;
+                    }
+                }
+                lo[j].push(v.low);hi[j].push(v.high);
+            }
+        }
+        Ok(Cie1931Observer{lower:SpectralObserver::compile_stages(lo,DISPLAY_SCALE,chain)?,
+            upper:SpectralObserver::compile_stages(hi,DISPLAY_SCALE,chain)?})
+    }
+}
+pub struct Cie1931Observer{lower:SpectralObserver,upper:SpectralObserver}
+impl Cie1931Observer{
+    /// XYZ in Q40, for caller-normalized energy. No implicit white
+    /// adaptation, luminous efficacy, source quadrature or exposure.
+    /// Positive material response transports both detector row bounds.
+    pub fn observe_xyz(&self,diffuse:&[EnergyInterval],mode_weights:&[u128],
+        fields:&[BoundedEndpoint],energy_den:u128)->Result<[EnergyInterval;3],&'static str>{
+        let energy=collect_energy_bounds(Cie1931Samples::BINS,diffuse,mode_weights,fields)?;
+        let bins=energy.into_iter().map(|v|v.regrid_q40(energy_den)).collect::<Result<Vec<_>,_>>()?;
+        let lo:Vec<_>=bins.iter().map(|v|v.low).collect();
+        let hi:Vec<_>=bins.iter().map(|v|v.high).collect();
+        let lower=self.lower.observe(&lo)?;let upper=self.upper.observe(&hi)?;
+        let den=spectral_mul(self.lower.denominator(),DISPLAY_SCALE)?;
+        let mut out=[EnergyInterval::exact(0);3];
+        for i in 0..3{out[i]=EnergyInterval::new(lower[i],upper[i])?.regrid_q40(den)?;}
+        Ok(out)
+    }
+    /// Use only when the supplied radiometry defines D65-normalized XYZ
+    /// appropriate for the declared display transform.
+    pub fn admit_d65_srgb(&self,diffuse:&[EnergyInterval],mode_weights:&[u128],
+        fields:&[BoundedEndpoint],energy_den:u128)->Result<Option<[u8;3]>,&'static str>{
+        admit_xyz_srgb(self.observe_xyz(diffuse,mode_weights,fields,energy_den)?,DISPLAY_SCALE)
+    }
+}
+#[cfg(test)]
+mod cie_sample_tests{
+    use super::*;
+    #[test]fn exact_decimal_and_unclipped_regrid(){
+        assert_eq!(decimal_coefficient("1.25e-1").unwrap().endpoints(),(DISPLAY_SCALE/8,DISPLAY_SCALE/8));
+        assert_eq!(EnergyInterval::new(3,5).unwrap().regrid_q40(2).unwrap().endpoints(),
+            (3*DISPLAY_SCALE/2,5*DISPLAY_SCALE/2));
+        assert!(decimal_coefficient("-1").is_err());
+        assert!(Cie1931Samples::parse_csv("360,0,0,0").is_err());
+    }
+    #[test]fn synthetic_table_point_and_cell_observation(){
+        // Synthetic shape fixture only; never called official CIE data.
+        let csv=(360..=830).map(|n|format!("{n},{},0,0",if n==500{"1"}else{"0"}))
+            .collect::<Vec<_>>().join("\n");
+        let table=Cie1931Samples::parse_csv(&csv).unwrap();
+        let mut source=vec![EnergyInterval::exact(0);471];
+        source[140]=EnergyInterval::exact(1u128<<80);
+        let point=table.compile(CieSupport::PointSamples,&[]).unwrap();
+        let cell=table.compile(CieSupport::HalfNmCells,&[]).unwrap();
+        assert_eq!(point.observe_xyz(&source,&[],&[],1u128<<80).unwrap()[0].endpoints(),(DISPLAY_SCALE,DISPLAY_SCALE));
+        assert_eq!(cell.observe_xyz(&source,&[],&[],1u128<<80).unwrap()[0].endpoints(),(0,DISPLAY_SCALE));
+        assert!(point.observe_xyz(&source,&[],&[],0).is_err());
     }
 }
