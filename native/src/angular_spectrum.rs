@@ -719,7 +719,7 @@ impl DirectionalWave{
         let chirp=quadratic&&second>tolerance;
         let amp_remainder=3.*a*a/b.powi(4)+a*a/b+
             (6.*a*a/b.powi(5)+1.5*a*a/b)/q;
-        let amp_bound=centre.re.hypot(centre.im)+Complex{re:-3./q,im:2.}.re.hypot(2.)*a;
+        let amp_bound=centre.re.hypot(centre.im)+(-3./q).hypot(2.)*a;
         let chirp_error=amp_remainder+amp_bound*(q*a*a*a/(2.*b)).min(2.);
         // Spend only half of remaining tolerance on local chirp-to-character
         // restriction. If no slack is available, exact leaf queries remain.
@@ -765,30 +765,62 @@ impl DirectionalWave{
     }
 }
 
+/// Physical query descriptor for the existing directional chirp chart.
+/// A selected backend supplies moments for this exact local source measure.
+/// Numerical roundoff and external backend accuracy remain separate gates.
+#[derive(Clone,Copy,Debug)]
+pub struct ChirpQuery{
+    frequency:[f64;2],quadratic:[f64;3],coefficients:[Complex;3],
+    carrier:Complex,scale:f64,error:f64,
+}
+impl ChirpQuery{
+    pub fn frequency(&self)->[f64;2]{self.frequency}
+    pub fn quadratic(&self)->[f64;3]{self.quadratic}
+    pub fn kernel_error(&self,additional_phase_error:f64)->Result<f64,&'static str>{
+        if !additional_phase_error.is_finite()||additional_phase_error<0.{return Err("chirp phase error domain")}
+        let amplitude=self.coefficients.iter().map(|v|v.re.hypot(v.im)).sum::<f64>();
+        let e=self.error+amplitude*additional_phase_error.min(2.);
+        if !e.is_finite(){return Err("chirp kernel error range")}Ok(e)
+    }
+    /// The moment producer owns the mean, L1 mass and phase-error witness.
+    /// This method composes them; it is not validation of arbitrary moments.
+    pub fn complete(&self,m:[Complex;3],l1:f64,weight:f64,additional_phase_error:f64)
+      ->Result<RegionalObservation,&'static str>{
+        if !l1.is_finite()||l1<0.||!weight.is_finite()||weight<=0.{return Err("chirp measure")}
+        let value=self.coefficients.iter().zip(m).fold(Complex::default(),|v,(a,b)|v.add(a.mul(b)));
+        let field=value.mul(self.carrier).scale(weight*self.scale);
+        let model_error=self.kernel_error(additional_phase_error)?*l1*weight*self.scale;
+        if !field.finite()||!model_error.is_finite(){return Err("chirp output range")}
+        Ok(RegionalObservation{field,model_error,terms:3})
+    }
+}
 impl DirectionalWave{
-    // Retain the full quadratic exponential. For fixed receiver endpoint
+    // Retain the full quadratic exponential. For a fixed receiver endpoint
     // the cross phase is a selected Fourier frequency on the original
     // source grammar; the source chirp is restricted by affine radix maps.
-    fn observe_chirp(self,source:&MomentSource,cell:SourceCell,l1:f64,weight:f64,
-        uv:[f64;2],budget:usize,work:&mut CharacterWork)->Result<RegionalObservation,&'static str>{
+    pub fn chirp_query(self,uv:[f64;2])->Result<ChirpQuery,&'static str>{
         if !self.chirp||!RegionalWave::valid_uv(uv){return Err("chirp endpoint")}
         let [sx,sy]=self.source;let [ux,uy]=self.u;
         let r=[self.receiver[0]*uv[0],self.receiver[1]*uv[1]];
         let l=ux*r[0]+uy*r[1];let v=[r[0]-ux*l,r[1]-uy*l];
-        let f=[self.source_phase[0]-self.q*sx*v[0],self.source_phase[1]-self.q*sy*v[1]];
-        // polynomial Q=[x²,xy,y²] (mixed term includes factor two).
-        let q=[self.q/2.*sx*sx*(1.-ux*ux),-self.q*sx*sy*ux*uy,self.q/2.*sy*sy*(1.-uy*uy)];
-        let (id,h)=source.locate_character_cell(cell,work)?;
-        let m=source.chirp_fold(id,h,f,q,self.chirp_phase_allowance,budget,&mut BTreeMap::new(),work)?;
+        let frequency=[self.source_phase[0]-self.q*sx*v[0],self.source_phase[1]-self.q*sy*v[1]];
+        let quadratic=[self.q/2.*sx*sx*(1.-ux*ux),-self.q*sx*sy*ux*uy,self.q/2.*sy*sy*(1.-uy*uy)];
         let a=Complex{re:1./self.q,im:-1.};let b=Complex{re:-3./self.q,im:2.};
-        let value=a.add(b.scale(l)).mul(m[0])
-            .add(b.scale(-ux*sx).mul(m[1])).add(b.scale(-uy*sy).mul(m[2]));
+        let coefficients=[a.add(b.scale(l)),b.scale(-ux*sx),b.scale(-uy*sy)];
         let phase=self.receiver_phase[0]*uv[0]+self.receiver_phase[1]*uv[1]
             +self.q/2.*(r[0]*r[0]+r[1]*r[1]-l*l);
-        let field=value.mul(Complex::cis(phase)).mul(self.carrier).scale(weight*self.scale);
-        let model_error=self.error*l1*weight*self.scale;
-        if !field.finite()||!model_error.is_finite(){return Err("chirp output range")}
-        Ok(RegionalObservation{field,model_error,terms:3})
+        let carrier=Complex::cis(phase).mul(self.carrier);
+        if !frequency.iter().chain(quadratic.iter()).all(|v|v.is_finite())||
+            !coefficients.iter().all(|v|v.finite())||!carrier.finite(){return Err("chirp query range")}
+        Ok(ChirpQuery{frequency,quadratic,coefficients,carrier,scale:self.scale,error:self.error})
+    }
+    fn observe_chirp(self,source:&MomentSource,cell:SourceCell,l1:f64,weight:f64,
+        uv:[f64;2],budget:usize,work:&mut CharacterWork)->Result<RegionalObservation,&'static str>{
+        let query=self.chirp_query(uv)?;
+        let (id,h)=source.locate_character_cell(cell,work)?;
+        let m=source.chirp_fold(id,h,query.frequency,query.quadratic,
+            self.chirp_phase_allowance,budget,&mut BTreeMap::new(),work)?;
+        query.complete(m,l1,weight,0.)
     }
 }
 // Six phase-weighted moments [1,x,y,x²,xy,y²]. Translation is the same
