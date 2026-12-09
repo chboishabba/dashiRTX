@@ -866,6 +866,8 @@ struct DirectionalRow{chart:DirectionalWave,cell:SourceCell,mean:[Complex;6],l1:
 #[derive(Clone,Copy,Debug,Default)]
 pub struct DirectionalWork{
     pub demands:usize,pub unique_queries:usize,pub address_visits:usize,pub moment_coordinates:usize,
+    /// Logical coordinate counts; summaries/edges remain the existing query budget units.
+    pub summary_coordinates:usize,pub edge_coordinates:usize,
     pub summaries:usize,pub edges:usize,pub cache_hits:usize,
 }
 #[derive(Clone,Copy,Debug,Default)]
@@ -907,6 +909,8 @@ impl DirectionalResident{
                     let mut m=[Complex::default();6];m[0]=v;(m,l,t)
                 };
                 w.unique_queries+=1;w.address_visits+=t.address_visits;w.summaries+=t.summaries;
+                w.summary_coordinates+=chart.rank()*t.summaries;
+                w.edge_coordinates+=chart.rank()*t.edges;
                 w.edges+=t.edges;w.cache_hits+=t.cache_hits;cache.insert(key,(m,l));(m,l)
             };
             let weight=4.*half[0]*half[1];
