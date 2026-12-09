@@ -89,3 +89,112 @@ mod tests{
         assert_ne!(x.then(y).unwrap().shade([0;3]),y.then(x).unwrap().shade([0;3]));
     }
 }
+
+
+/// Finite energy-bin material response: diagonal elastic response, a sum
+/// of separable wavelength-conversion terms, and sparse signed corrections.
+/// A learned decoder may propose these coefficients, but cannot bypass
+/// entry positivity and column energy admission. No coherent amplitudes
+/// or photon counts here; bin values are integrated incident energies.
+/// Output is an exact numerator with common denominator; no rounding.
+#[derive(Clone,Debug)]
+pub struct SpectralFactor {pub emission:Vec<u128>,pub excitation:Vec<u128>}
+#[derive(Clone,Copy,Debug)]
+pub struct SpectralCorrection {pub output:usize,pub input:usize,pub delta:i128}
+pub struct SpectralMaterial {
+    diagonal:Vec<u128>, factors:Vec<SpectralFactor>,
+    corrections:Vec<SpectralCorrection>, denominator:u128,
+}
+fn spectral_add(a:u128,b:u128)->Result<u128,&'static str>{
+    a.checked_add(b).ok_or("spectral sum overflow")
+}
+fn spectral_mul(a:u128,b:u128)->Result<u128,&'static str>{
+    a.checked_mul(b).ok_or("spectral product overflow")
+}
+impl SpectralMaterial {
+    pub fn compile(diagonal:Vec<u128>,factors:Vec<SpectralFactor>,
+        corrections:Vec<SpectralCorrection>,denominator:u128)->Result<Self,&'static str>{
+        let n=diagonal.len();
+        if n==0||n>4096||denominator==0||factors.len()>64||corrections.len()>1_000_000{
+            return Err("spectral material domain")
+        }
+        let mut columns=diagonal.clone();
+        for f in &factors{
+            if f.emission.len()!=n||f.excitation.len()!=n{return Err("spectral factor extent")}
+            let total=f.emission.iter().try_fold(0u128,|a,&b|spectral_add(a,b))?;
+            for (c,&v) in columns.iter_mut().zip(&f.excitation){
+                *c=spectral_add(*c,spectral_mul(total,v)?)?;
+            }
+        }
+        let mut seen=std::collections::BTreeSet::new();
+        let mut plus=vec![0u128;n];let mut minus=plus.clone();
+        for c in &corrections{
+            let (i,j)=(c.output,c.input);
+            if i>=n||j>=n||!seen.insert((i,j)){return Err("spectral correction index")}
+            if c.delta<0{
+                let mut entry=if i==j{diagonal[j]}else{0};
+                for f in &factors{
+                    entry=spectral_add(entry,spectral_mul(f.emission[i],f.excitation[j])?)?;
+                }
+                let magnitude=c.delta.unsigned_abs();
+                if magnitude>entry{return Err("negative spectral entry")}
+                minus[j]=spectral_add(minus[j],magnitude)?;
+            }else{plus[j]=spectral_add(plus[j],c.delta as u128)?;}
+        }
+        for j in 0..n{
+            let c=columns[j].checked_sub(minus[j]).ok_or("spectral column underflow")?;
+            if spectral_add(c,plus[j])?>denominator{return Err("nonpassive spectral material")}
+        }
+        Ok(Self{diagonal,factors,corrections,denominator})
+    }
+    pub fn denominator(&self)->u128{self.denominator}
+    /// O(n*r+s) logical arithmetic terms, excluding checked integer width.
+    /// Compilation also checks each negative correction against all factors.
+    pub fn apply(&self,source:&[u128])->Result<Vec<u128>,&'static str>{
+        let n=self.diagonal.len();
+        if source.len()!=n{return Err("spectral source extent")}
+        let mut out=self.diagonal.iter().zip(source).map(|(&a,&b)|spectral_mul(a,b))
+            .collect::<Result<Vec<_>,_>>()?;
+        for f in &self.factors{
+            let mut value=0u128;
+            for (&a,&b) in f.excitation.iter().zip(source){
+                value=spectral_add(value,spectral_mul(a,b)?)?;
+            }
+            for (v,&a) in out.iter_mut().zip(&f.emission){
+                *v=spectral_add(*v,spectral_mul(a,value)?)?;
+            }
+        }
+        // Negative entries were individually bounded by the nonnegative
+        // baseline; all their contributions can be subtracted before adding
+        // the positive corrections, without an order-dependent underflow.
+        for c in self.corrections.iter().filter(|c|c.delta<0){
+            let d=spectral_mul(c.delta.unsigned_abs(),source[c.input])?;
+            out[c.output]=out[c.output].checked_sub(d).ok_or("spectral output underflow")?;
+        }
+        for c in self.corrections.iter().filter(|c|c.delta>=0){
+            out[c.output]=spectral_add(out[c.output],spectral_mul(c.delta as u128,source[c.input])?)?;
+        }
+        Ok(out)
+    }
+}
+#[cfg(test)]
+mod spectral_material_tests{
+    use super::*;
+    #[test]fn low_rank_signed_material_matches_dense(){
+        let f=SpectralFactor{emission:vec![0,2,3],excitation:vec![5,0,0]};
+        let c=vec![SpectralCorrection{output:1,input:0,delta:-3},
+            SpectralCorrection{output:2,input:1,delta:5}];
+        let m=SpectralMaterial::compile(vec![20,10,10],vec![f],c,100).unwrap();
+        assert_eq!(m.apply(&[2,3,5]).unwrap(),vec![40,44,95]);
+        assert_eq!(m.denominator(),100);
+        assert!(m.apply(&[u128::MAX,0,0]).is_err());
+    }
+    #[test]fn physical_admission_refuses_bad_decoder(){
+        assert!(SpectralMaterial::compile(vec![0,0],vec![],
+            vec![SpectralCorrection{output:0,input:1,delta:-1}],10).is_err());
+        assert!(SpectralMaterial::compile(vec![0,0],vec![
+            SpectralFactor{emission:vec![5,5],excitation:vec![2,2]}],vec![],10).is_err());
+        let c=SpectralCorrection{output:0,input:1,delta:1};
+        assert!(SpectralMaterial::compile(vec![0,0],vec![],vec![c,c],10).is_err());
+    }
+}
