@@ -951,3 +951,20 @@ geometry discovery, roughness or a general cavity solver. Native
 source tests cover rotation, noncommuting anisotropic interface order,
 inverse rotation, coherent tail, noncontraction, distinct orthogonal
 power and same-mode cancellation. Native not executed.
+
+
+### Uniform bounded receiver-box acquisition
+
+The same BoundedSparseFrontier now accepts an exact Q40 closed box in
+normalized receiver coordinates. Every source chart consumes the
+entire world offset enclosure, giving a uniform POINTWISE finite
+Rayleigh-Sommerfeld quadrature field enclosure for every receiver
+point in that box. This is not an integrated receiver mean and can
+be wider than a dedicated receiver Taylor expansion. The original
+point query keeps its exact binary64 key; region queries use all four
+Q40 endpoint integers. The same retained source cut and edit-row
+reopening apply to either demand. Only one demand is retained.
+Written native tests cover repeat, edit, cold equality and direct
+finite quadrature at nine points, plus invalid receiver-domain
+refusal. No native run. Adaptive multi-region receiver cuts,
+coarsening, geometry edits and physical source normalization remain.

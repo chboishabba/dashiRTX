@@ -336,8 +336,13 @@ impl SparseMemo{
 type PlacedKey=(u32,u32,u32);
 #[derive(Clone,Copy)]
 struct EndpointRow{query:BoundedChirpQuery,weight:I,field:C}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum ReceiverDemandKey{
+    Point([u64;2]),
+    Region([[i128;2];2]),
+}
 struct EndpointPlan{
-    endpoint:[u64;2],rows:BTreeMap<PlacedKey,EndpointRow>,
+    endpoint:ReceiverDemandKey,rows:BTreeMap<PlacedKey,EndpointRow>,
     dirty:BTreeSet<PlacedKey>,total:C,
 }
 fn replace_sum(total:C,old:C,new:C)->R<C>{
@@ -353,7 +358,8 @@ fn replace_sum(total:C,old:C,new:C)->R<C>{
 /// source grammar. Source restriction adds all nine disjoint children.
 /// No floating directional chart, row, or support cut is needed.
 /// The physical target is the finite center-sampled RS quadrature, not
-/// continuous aperture integration or a full receiver-region certificate.
+/// continuous aperture integration. A Q40 receiver box encloses the field
+/// pointwise over that entire box, not an integrated receiver average.
 pub struct BoundedSparseFrontier{
     source:MomentSource,memo:SparseMemo,retained:Option<EndpointPlan>,
     center:[I;2],half:[I;2],view_center:[I;2],view_half:[I;2],
@@ -417,15 +423,32 @@ impl BoundedSparseFrontier{
     /// new moment summaries. A refusal never returns a partial field.
     pub fn observe_with_budgets(&mut self,uv:[f64;2],support_budget:usize,
         budget:usize)->R<(C,SparseChirpWork)>{
-        if budget>16_000_000||support_budget==0||support_budget>1_000_000{
-            return Err("bounded sparse budget")
-        }
         if uv.iter().any(|x|!x.is_finite()||!(-1. ..=1.).contains(x)){
             return Err("bounded sparse endpoint")
         }
         // Canonical signed zero; all other binary64 inputs retain their
         // original identity. Geometry is fixed for this owner.
-        let key=uv.map(|x|if x==0.{0}else{x.to_bits()});
+        let key=ReceiverDemandKey::Point(uv.map(|x|if x==0.{0}else{x.to_bits()}));
+        self.observe_box_impl(dyadic_pair(uv)?,key,support_budget,budget)
+    }
+    /// Uniform pointwise enclosure over a closed normalized Q40 box.
+    /// Every chart uses the full world offset interval, so all receiver
+    /// points in the box are enclosed by the same returned rectangle.
+    /// This may be wider than a dedicated receiver Taylor chart.
+    /// It retains exactly one demand, with the same dirty-row reopening.
+    pub fn observe_region(&mut self,uv:[I;2],support_budget:usize,budget:usize)
+        ->R<(C,SparseChirpWork)>{
+        let key=ReceiverDemandKey::Region(uv.map(I::endpoints));
+        self.observe_box_impl(uv,key,support_budget,budget)
+    }
+    fn observe_box_impl(&mut self,uv:[I;2],key:ReceiverDemandKey,
+        support_budget:usize,budget:usize)->R<(C,SparseChirpWork)>{
+        if budget>16_000_000||support_budget==0||support_budget>1_000_000{
+            return Err("bounded sparse budget")
+        }
+        if uv.iter().any(|x|x.endpoints()[0]< -SCALE||x.endpoints()[1]>SCALE){
+            return Err("bounded sparse receiver box")
+        }
         if let Some(plan)=&mut self.retained{
             if plan.endpoint==key{
                 let mut w=SparseChirpWork{plan_hits:1,retained_rows:plan.rows.len(),..Default::default()};
@@ -449,7 +472,6 @@ impl BoundedSparseFrontier{
                 w.stored_summaries=self.memo.entries.len();return Ok((total,w))
             }
         }
-        let uv=dyadic_pair(uv)?;
         let point=[self.view_center[0].add(self.view_half[0].mul(uv[0])?)?,
             self.view_center[1].add(self.view_half[1].mul(uv[1])?)?];
         let src=&self.source;let side=3u32.pow(src.depth() as u32);let span=side as i128;
@@ -511,6 +533,35 @@ impl BoundedSparseFrontier{
 mod sparse_tests{
     use super::*;
     use dashi_rtx::angular_spectrum::{DirectionalView,WaveSection};
+    #[test]fn uniform_receiver_box_and_revision_local_replay(){
+        let source=MomentSource::new_grammar(&[WaveSection::Uniform(Complex{re:1.,im:0.})],0,1).unwrap();
+        let view=DirectionalView{center:[0.1,-0.2],half:[0.01;2],gap:1.,wavelength:0.2,tolerance:0.0001};
+        let mut b=BoundedSparseFrontier::from_source(source,[0.;2],[0.01;2],view,zero(),1000).unwrap();
+        let domain=[I::new(-SCALE/4,SCALE/4).unwrap(),I::new(-SCALE/8,SCALE/8).unwrap()];
+        let (region,_)=b.observe_region(domain,1000,1000).unwrap();
+        let (again,w)=b.observe_region(domain,1,0).unwrap();
+        assert_eq!(region,again);assert_eq!(w.plan_hits,1);assert_eq!(w.support_visits,0);
+        let edit=b.edit_texel(0,0,Complex{re:2.,im:0.}).unwrap();assert_eq!(edit.affected_rows,1);
+        let (changed,w)=b.observe_region(domain,1,1000).unwrap();assert_eq!(w.refreshed_rows,1);
+        b.clear_cache();assert_eq!(b.observe_region(domain,1000,1000).unwrap().0,changed);
+        // Independent finite RS reference at the corners and centre.
+        for u in [-0.25,0.,0.25]{for v in [-0.125,0.,0.125]{
+            let mut re=0.;let mut im=0.;let k=std::f64::consts::TAU/view.wavelength;
+            for y in 0..3{for x in 0..3{
+                let dx=view.center[0]+view.half[0]*u-0.01*((2.*x as f64+1.)/3.-1.);
+                let dy=view.center[1]+view.half[1]*v-0.01*((2.*y as f64+1.)/3.-1.);
+                let r=dx.hypot(dy).hypot(view.gap);let phase=k*r;
+                let value=if x==0&&y==0{2.}else{1.};
+                let a=value*view.gap/(std::f64::consts::TAU*r*r*r)*0.0004/9.;
+                re+=a*(phase.cos()+phase*phase.sin());im+=a*(phase.sin()-phase*phase.cos());
+            }}
+            for (q,z) in [(changed.re,re),(changed.im,im)]{
+                let [l,h]=q.endpoints();assert!(l as f64/SCALE as f64-1e-10<=z);
+                assert!(z<=h as f64/SCALE as f64+1e-10);
+            }
+        }}
+        assert!(b.observe_region([I::new(0,SCALE+1).unwrap(),zero()],1000,1000).is_err());
+    }
     #[test]fn bounded_producer_without_float_cut(){
         let source=MomentSource::new_grammar(&[WaveSection::Uniform(Complex{re:1.,im:0.})],0,3).unwrap();
         assert_eq!(source.work().summaries,0);
