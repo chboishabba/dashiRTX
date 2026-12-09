@@ -659,6 +659,39 @@ impl OrientedSceneResident {
 #[cfg(test)]
 mod scene_tests{
     use super::*;
+    #[test]fn blocker_revision_reopens_only_intersecting_terms(){
+        use dashi_rtx::optical_chart::Box3;
+        let patches=[
+            OrientedPatch::new([0,0,0],[4,0,0],[0,4,0]).unwrap(),
+            OrientedPatch::new([10,0,2],[0,0,4],[0,4,0]).unwrap(),
+            OrientedPatch::new([0,4,10],[4,0,0],[0,-4,0]).unwrap()];
+        let rho=I::ratio(1,4).unwrap();
+        let surfaces=patches.into_iter().map(|patch|OrientedSurface{
+            patch,emission:one(),reflectance:rho}).collect();
+        let mut scene=OrientedSceneResident::new(surfaces,vec![],3,64,128).unwrap();
+        scene.tighten(0,2,0).unwrap();
+        let far=Surface{id:1,axis:0,bounds:Box3{lo:[100,100,100],hi:[100,110,110]},material:Material::Opaque};
+        let work=scene.edit_blocker(0,Some(far),3).unwrap();
+        assert_eq!(work.recertified_pairs,0);assert_eq!(work.dirty_terms,0);
+        let crossing=Surface{id:1,axis:0,bounds:Box3{lo:[5,-1,-1],hi:[5,5,8]},material:Material::Opaque};
+        let work=scene.edit_blocker(0,Some(crossing),3).unwrap();
+        assert!(work.recertified_pairs>0&&work.retained_pairs>0);
+        assert_eq!(work.dirty_terms,1);
+        let prior=scene.field(0).unwrap();
+        let (z,w)=scene.tighten(0,0,0).unwrap();assert_eq!(z,prior);assert_eq!(w.acquired,0);
+        let (_,w)=scene.tighten(0,1,0).unwrap();assert_eq!(w.acquired,1);
+        assert_eq!(scene.retained_terms(),2);
+        let (_,w)=scene.tighten(0,0,0).unwrap();assert_eq!(w.acquired,0);
+        scene.edit_blocker(0,None,3).unwrap();
+        assert_eq!(scene.tighten(0,1,0).unwrap().1.acquired,1);
+    }
+    #[test]fn combined_admission_does_not_assume_unit_scene_mass(){
+        let p=OrientedPatch::new([0,0,0],[4,0,0],[0,4,0]).unwrap();
+        let surfaces=[OrientedSurface{patch:p,emission:one(),reflectance:one()};3];
+        let mut m=BTreeMap::new();
+        for i in 0..3{for j in 0..3{if i!=j{m.insert((i,j),one());}}}
+        assert!(OrientedSceneResident::prior(&surfaces,&m).is_err());
+    }
     #[test]fn three_surface_complete_cut_continues(){
         let patches=[
             OrientedPatch::new([0,0,0],[4,0,0],[0,4,0]).unwrap(),
