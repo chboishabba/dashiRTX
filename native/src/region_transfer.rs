@@ -480,12 +480,13 @@ pub struct ResidentWork{
 pub struct JointResident{
     region:Region,texture:SourceTexture,cut:JointCut,tolerance:i128,
     incidence:BTreeMap<SourceCell,BTreeSet<usize>>,dirty:BTreeSet<usize>,geometry_generation:u64,
+    colour_admission:Option<([u64;2],u128)>,
 }
 impl JointResident{
     pub fn new(region:Region,texture:SourceTexture,tolerance:i128,max_pairs:usize)
         ->Result<(Self,JointWork),&'static str>{
         let (cut,w)=region.build_joint(&texture,tolerance,max_pairs)?;
-        let mut x=Self{region,texture,cut,tolerance,incidence:BTreeMap::new(),dirty:BTreeSet::new(),geometry_generation:0};
+        let mut x=Self{region,texture,cut,tolerance,incidence:BTreeMap::new(),dirty:BTreeSet::new(),geometry_generation:0,colour_admission:None};
         x.index_cut();Ok((x,w))
     }
     pub fn geometry_generation(&self)->u64{self.geometry_generation}
@@ -694,7 +695,7 @@ pub struct RefineWork {
     pub pending_refinable:usize,pub retained_pairs:usize,pub support_nodes:usize,
     pub snapshot_nodes:usize,pub snapshot_patches:usize,pub envelope_checks:usize,
     pub envelope_conflicts:usize,pub already_admitted:bool,
-    pub admitted_candidates_skipped:usize,pub admission_fold_nodes:usize,
+    pub admitted_candidates_skipped:usize,pub admission_fold_nodes:usize,pub admission_cache_hits:usize,
 }
 impl JointResident {
     fn allowance(&self,c:SourceCell)->i128{
@@ -811,6 +812,8 @@ impl JointResident {
             staged.push((rect,RetainedPair{receiver,cell,source:src,kernel,rgb,task:first+j}));
         }
         // Commit exact additive replacement, update only local incidence.
+        // A changed cut requires a fresh conflict check before admission.
+        self.colour_admission=None;
         self.cut.nodes[old.receiver].local=replace_rgb(self.cut.nodes[old.receiver].local,old.rgb,zero_rgb());
         let ids=self.incidence.get_mut(&old.cell).expect("retained incidence");
         assert!(ids.remove(&id));
@@ -1052,6 +1055,12 @@ impl JointResident{
         ->Result<RefineWork,&'static str>{
         if max_pairs==0||max_pairs>1_000_000{return Err("joint budget")}
         let revision=[self.texture.generation(),self.geometry_generation];
+        let stamp=(revision,display.white_numerator);
+        if self.colour_admission==Some(stamp){
+            return Ok(RefineWork{already_admitted:true,admission_cache_hits:1,
+                pending_refinable:self.dirty.len(),retained_pairs:self.cut.pairs.len(),
+                support_nodes:self.cut.support.len(),..RefineWork::default()})
+        }
         let mut measure=JointWork::default();
         let leaves=self.cut.walk_bounds(revision,&mut measure);
         if measure.envelope_conflicts!=0{return Err("contradictory receiver envelopes")}
@@ -1067,6 +1076,7 @@ impl JointResident{
             w.admission_fold_nodes+=1;
         }
         w.already_admitted=admitted[0];
+        if w.already_admitted{self.colour_admission=Some(stamp);}
         if !w.already_admitted{
             // The existing dirty set is tied to the radiometric quota.
             // A narrow interval straddling a code threshold still needs
@@ -1102,7 +1112,12 @@ mod colour_refinement_tests{
         let before=x.publish_colour(d).unwrap();assert!(before.complete);
         assert_eq!(before.patches[0].code,Some([0;3]));
         assert_eq!(x.refine_colour(d,20).unwrap().new_pair_tests,0);
+        let repeat=x.refine_colour(d,20).unwrap();
+        assert_eq!(repeat.admission_cache_hits,1);assert_eq!(repeat.snapshot_nodes,0);
+        let changed_display=RegionalDisplay::new(2*255*SCALE as u128).unwrap();
+        assert_eq!(x.refine_colour(changed_display,20).unwrap().admission_cache_hits,0);
         x.edit_blocker(0,None).unwrap();
+        assert_eq!(x.refine_colour(d,1).unwrap().admission_cache_hits,0);
         let after=x.publish_colour(d).unwrap();
         assert_ne!(before.geometry_generation,after.geometry_generation);
         assert_ne!(after.patches[0].code,Some([0;3]));
