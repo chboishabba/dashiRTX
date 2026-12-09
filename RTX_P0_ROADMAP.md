@@ -1295,3 +1295,18 @@ actual colour admission is the certificate. Probe/split caps and
 underlying <=64-state solve cap are explicit. Caller owns common
 physical chart and complete spectral support (omitted bins are zero
 by declared model). No coherent-field conversion. Native unexecuted.
+
+
+### Executed independent pointwise surface model
+
+Local Python Fraction/Q40 reference model native/tests/rtx_surface_section_model.py
+Git blob cb40201f97c238dd76d7fa9db26634bd8bd94e09:
+120 finite two-plane quadrature fixtures (58 nonuniform), 960 coarse
+point inclusions, 1,920 fine point inclusions, 1,440 parent-meet
+checks, 960 local point-equation probe checks, and 1,353 direct
+positive Schur coordinate inclusions over 300 additional random
+matrices. Exact independent dense Gauss-Jordan comparison; Q40
+model arithmetic uses unbounded Python integers, not native i128
+range acceptance. Geometry fixture uses rational pi surrogate 22/7
+and exact finite point-sampled block mass extrema, not the actual
+native Region kernel or a continuum experiment. No GPU or CI.
