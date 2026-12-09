@@ -1,0 +1,12 @@
+[package]
+name = "dashi-rtx-core-integration"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Explicit local sibling checkout, not a dependency of the standalone renderer.
+[dependencies]
+dashi-rtx = { path = "../.." }
+dashi-native-fourier = { path = "../../../../dashiCORE/native_fourier" }
+
+[workspace]
