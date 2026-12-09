@@ -885,3 +885,15 @@ physical calibration. No continuous wavelength/angular generalization,
 automatic material acquisition, Fresnel, polarization or multiple
 scattering claim. Full reference acquisition is dense and explicitly
 charged; runtime replay is factorized. Native tests not executed.
+
+
+### Executed independent retained-cut and material residual model
+
+Local Python exact-integer model: 48 complete mixed-depth cuts, 960
+placed edits with unique covering row and exact cold sum equality,
+960 staged-publication invariance checks, and 80,000 exhaustive
+two-bin passive detector residual inequalities (denominator 3).
+Model blob 19565bf82d11f74fbba9844ab15ee7e2bdaf6d79 matches the
+executed local Git blob. These checks are for discrete geometry and
+integer residual arithmetic only; not native execution, Q40 optical
+chart verification or physical calibration.
