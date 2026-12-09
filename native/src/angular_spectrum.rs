@@ -673,12 +673,13 @@ mod moment_update_tests{
 // Directional far-field chart for the SAME finite scalar Rayleigh-Sommerfeld
 // kernel as RegionalWave. Classical directional Helmholtz phase extraction
 // (Engquist & Ying); the source-owned radix restriction is our integration.
-// Parallel planes with arbitrary transverse centre offset. Rank one, no
+// Parallel planes with arbitrary transverse centre offset. Adaptive rank one or six, no
 // assertion that every high-frequency region is admissible.
 #[derive(Clone,Copy,Debug)]
 pub struct DirectionalWave{
     source_phase:[f64;2],receiver_phase:[f64;2],
     prefactor:Complex,scale:f64,error:f64,
+    quadratic:bool, q:f64, u:[f64;2], source:[f64;2], receiver:[f64;2], carrier:Complex,
 }
 impl DirectionalWave{
     pub fn new(source_half:[f64;2],receiver_half:[f64;2],offset:[f64;2],
@@ -704,25 +705,65 @@ impl DirectionalWave{
         let amp3=a*(3.-3.*a+a*a)/(b*b*b);
         let centre=Complex{re:1./q,im:-1.};
         let phase=(q*a*a/(2.*b)).min(2.);
-        let error=amp2+amp3/q+centre.re.hypot(centre.im)*phase;
+        let amp=amp2+amp3/q;
+        let first=amp+centre.re.hypot(centre.im)*phase;
+        let phi=q*a*a/(2.*b);
+        // d=(receiver-source)/R, l=u.d, t=|R+d|/R.
+        // e=t-1-l=(|d|²-l²)/(t+1+l).
+        // |e-(|d|²-l²)/2| <= a³/(2b).
+        // Taylor amplitude in t, retain first order in l; retain quadratic phase.
+        let second=3.*a*a/b.powi(4)+a*a/b+
+            (6.*a*a/b.powi(5)+1.5*a*a/b)/q+
+            amp*phase+centre.re.hypot(centre.im)*(phi*phi/2.+q*a*a*a/(2.*b));
+        let quadratic=first>tolerance;
+        let error=if quadratic{second}else{first};
         if !error.is_finite()||error>tolerance{return Err("directional wave needs refinement")}
         let source_phase=std::array::from_fn(|i|-q*u[i]*(source_half[i]/r));
         let receiver_phase=std::array::from_fn(|i|q*u[i]*(receiver_half[i]/r));
         if !source_phase.iter().chain(receiver_phase.iter()).all(|v|v.is_finite()){
             return Err("directional phase range")
         }
-        Ok(Self{source_phase,receiver_phase,prefactor:centre.mul(Complex::cis(q)),scale,error})
+        Ok(Self{source_phase,receiver_phase,prefactor:centre.mul(Complex::cis(q)),scale,error,
+            quadratic,q,u,source:source_half.map(|v|v/r),receiver:receiver_half.map(|v|v/r),carrier:Complex::cis(q)})
     }
     pub fn kernel_model_error(&self)->f64{self.error}
     pub fn source_phase(&self)->[f64;2]{self.source_phase}
-    fn observe(self,mean:Complex,l1:f64,weight:f64,uv:[f64;2])->Result<RegionalObservation,&'static str>{
+    pub fn rank(&self)->usize{if self.quadratic{6}else{1}}
+    fn observe(self,mean:[Complex;6],l1:f64,weight:f64,uv:[f64;2])->Result<RegionalObservation,&'static str>{
         if !RegionalWave::valid_uv(uv){return Err("directional endpoint")}
         let phase=self.receiver_phase[0]*uv[0]+self.receiver_phase[1]*uv[1];
-        let field=self.prefactor.mul(Complex::cis(phase)).mul(mean).scale(weight*self.scale);
+        let value=if !self.quadratic{self.prefactor.mul(mean[0])}else{
+            let a=Complex{re:1./self.q,im:-1.};
+            let b=Complex{re:-3./self.q,im:2.};
+            let h=Complex{re:0.,im:self.q/2.}.mul(a);
+            let r=std::array::from_fn::<_,2,_>(|i|self.receiver[i]*uv[i]);
+            let l=r[0]*self.u[0]+r[1]*self.u[1];
+            let v=std::array::from_fn::<_,2,_>(|i|r[i]-self.u[i]*l);
+            let [sx,sy]=self.source;let [ux,uy]=self.u;
+            let coeff=[
+                a.add(b.scale(l)).add(h.scale(r[0]*r[0]+r[1]*r[1]-l*l)),
+                b.scale(ux).add(h.scale(2.*v[0])).scale(-sx),
+                b.scale(uy).add(h.scale(2.*v[1])).scale(-sy),
+                h.scale(sx*sx*(1.-ux*ux)),h.scale(-2.*sx*sy*ux*uy),
+                h.scale(sy*sy*(1.-uy*uy))];
+            coeff.iter().zip(mean).fold(Complex::default(),|s,(c,m)|s.add(c.mul(m))).mul(self.carrier)
+        };
+        let field=value.mul(Complex::cis(phase)).scale(weight*self.scale);
         let model_error=self.error*l1*weight*self.scale;
         if !field.finite()||!model_error.is_finite(){return Err("directional output range")}
-        Ok(RegionalObservation{field,model_error,terms:1})
+        Ok(RegionalObservation{field,model_error,terms:self.rank()})
     }
+}
+// Six phase-weighted moments [1,x,y,x²,xy,y²]. Translation is the same
+// radix affine map used by MomentSource, with the exact selected carrier.
+fn directional_basis([x,y]:[f64;2])->[f64;6]{[1.,x,y,x*x,x*y,y*y]}
+fn translate_character(m:[Complex;6],x:f64,y:f64)->[Complex;6]{
+    let c=1./3.;
+    [m[0],m[0].scale(x).add(m[1].scale(c)),
+     m[0].scale(y).add(m[2].scale(c)),
+     m[0].scale(x*x).add(m[1].scale(2.*x*c)).add(m[3].scale(c*c)),
+     m[0].scale(x*y).add(m[1].scale(y*c)).add(m[2].scale(x*c)).add(m[4].scale(c*c)),
+     m[0].scale(y*y).add(m[2].scale(2.*y*c)).add(m[5].scale(c*c))]
 }
 // Direct selected Fourier character of the EXISTING MomentSource grammar.
 // A local phase frequency w maps to w/3 on every child and a separate
@@ -757,6 +798,39 @@ impl MomentSource{
         let l1=self.blocks.get(&(id,h)).ok_or("character mass")?.l1;
         Ok((v,l1,w))
     }
+    fn quadratic_character(&self,cell:SourceCell,frequency:[f64;2],budget:usize)
+        ->Result<([Complex;6],f64,CharacterWork),&'static str>{
+        if budget==0||budget>1_000_000||frequency.iter().any(|x|!x.is_finite()||x.abs()>1e12){
+            return Err("character domain")
+        }
+        let mut w=CharacterWork::default();
+        let (id,h)=self.locate_character_cell(cell,&mut w)?;
+        let v=self.quadratic_fold(id,h,frequency,budget,&mut BTreeMap::new(),&mut w)?;
+        let l1=self.blocks.get(&(id,h)).ok_or("character mass")?.l1;
+        Ok((v,l1,w))
+    }
+    fn quadratic_fold(&self,id:usize,h:u8,f:[f64;2],budget:usize,
+        memo:&mut BTreeMap<(usize,u8),[Complex;6]>,w:&mut CharacterWork)->Result<[Complex;6],&'static str>{
+        if let Some(&v)=memo.get(&(id,h)){w.cache_hits+=1;return Ok(v)}
+        if w.summaries>=budget{return Err("character budget")}
+        w.summaries+=1;
+        let mut out=[Complex::default();6];
+        if h==0{
+            let WaveSection::Uniform(v)=self.nodes[id] else{return Err("character leaf")};
+            out[0]=v;
+        }else{
+            let cs=match self.nodes[id]{WaveSection::Uniform(_)=>[id;9],WaveSection::Branch(cs)=>cs};
+            for (j,&child) in cs.iter().enumerate(){
+                w.edges+=1;
+                let x=((j%3) as f64-1.)*2./3.;let y=((j/3) as f64-1.)*2./3.;
+                let m=self.quadratic_fold(child,h-1,f.map(|a|a/3.),budget,memo,w)?;
+                let p=Complex::cis(f[0]*x+f[1]*y).scale(1./9.);
+                for (v,t) in out.iter_mut().zip(translate_character(m,x,y)){*v=v.add(p.mul(t));}
+            }
+        }
+        if !out.iter().all(|v|v.finite()){return Err("character range")}
+        memo.insert((id,h),out);Ok(out)
+    }
     fn character_fold(&self,id:usize,h:u8,f:[f64;2],budget:usize,
         memo:&mut BTreeMap<(usize,u8),Complex>,w:&mut CharacterWork)->Result<Complex,&'static str>{
         if let Some(&v)=memo.get(&(id,h)){w.cache_hits+=1;return Ok(v)}
@@ -788,10 +862,10 @@ pub struct DirectionalDemand{
     pub gap:f64,pub wavelength:f64,pub tolerance:f64,
 }
 #[derive(Clone,Copy,Debug)]
-struct DirectionalRow{chart:DirectionalWave,cell:SourceCell,mean:Complex,l1:f64,weight:f64}
+struct DirectionalRow{chart:DirectionalWave,cell:SourceCell,mean:[Complex;6],l1:f64,weight:f64}
 #[derive(Clone,Copy,Debug,Default)]
 pub struct DirectionalWork{
-    pub demands:usize,pub unique_queries:usize,pub address_visits:usize,
+    pub demands:usize,pub unique_queries:usize,pub address_visits:usize,pub moment_coordinates:usize,
     pub summaries:usize,pub edges:usize,pub cache_hits:usize,
 }
 #[derive(Clone,Copy,Debug,Default)]
@@ -802,7 +876,7 @@ pub struct DirectionalResident{
     source:MomentSource,rows:Vec<DirectionalRow>,incidence:BTreeMap<SourceCell,Vec<usize>>,
 }
 impl DirectionalResident{
-    /// Construct a resident set of admitted rank-one interactions. Failure
+    /// Construct a resident set of admitted rank-one or quadratic interactions. Failure
     /// refuses the whole request, never drops near or unresolved support.
     /// Caller chooses the disjoint source cover and receiver demand; joint
     /// adaptive partition/visibility integration is a separate weld.
@@ -814,7 +888,7 @@ impl DirectionalResident{
         }
         let span=3u32.pow(source.depth as u32) as f64;
         let mut rows=Vec::new();let mut incidence=BTreeMap::<SourceCell,Vec<usize>>::new();
-        let mut cache=BTreeMap::<(SourceCell,[u64;2]),(Complex,f64)>::new();
+        let mut cache=BTreeMap::<(SourceCell,[u64;2],bool),([Complex;6],f64)>::new();
         let mut w=DirectionalWork::default();
         for d in demands{
             w.demands+=1;
@@ -824,9 +898,14 @@ impl DirectionalResident{
                 root_center[i]+root_half[i]*(2.*[c.x,c.y][i] as f64/span+fraction-1.));
             let offset=std::array::from_fn(|i|d.receiver_center[i]-centre[i]);
             let chart=DirectionalWave::new(half,d.receiver_half,offset,d.gap,d.wavelength,d.tolerance)?;
-            let key=(c,chart.source_phase.map(f64::to_bits));
+            let key=(c,chart.source_phase.map(f64::to_bits),chart.quadratic);
+            w.moment_coordinates+=chart.rank();
             let (mean,l1)=if let Some(&v)=cache.get(&key){w.cache_hits+=1;v}else{
-                let (m,l,t)=source.character(c,chart.source_phase,budget.checked_sub(w.summaries).ok_or("resident budget")?)?;
+                let remaining=budget.checked_sub(w.summaries).ok_or("resident budget")?;
+                let (m,l,t)=if chart.quadratic{source.quadratic_character(c,chart.source_phase,remaining)?}else{
+                    let (v,l,t)=source.character(c,chart.source_phase,remaining)?;
+                    let mut m=[Complex::default();6];m[0]=v;(m,l,t)
+                };
                 w.unique_queries+=1;w.address_visits+=t.address_visits;w.summaries+=t.summaries;
                 w.edges+=t.edges;w.cache_hits+=t.cache_hits;cache.insert(key,(m,l));(m,l)
             };
@@ -859,7 +938,11 @@ impl DirectionalResident{
                 let count=s as f64*s as f64;
                 for &i in ids{
                     let r=self.rows[i];let f=r.chart.source_phase;
-                    let mean=r.mean.add(Complex::cis(f[0]*uv[0]+f[1]*uv[1]).mul(delta).scale(1./count));
+                    let mut mean=r.mean;
+                    let defect=Complex::cis(f[0]*uv[0]+f[1]*uv[1]).mul(delta).scale(1./count);
+                    for (v,b) in mean.iter_mut().zip(directional_basis(uv)).take(r.chart.rank()){
+                        *v=v.add(defect.scale(b));
+                    }
                     let l1=r.l1+delta.re.hypot(delta.im)/count;
                     r.chart.observe(mean,l1,r.weight,[0.;2])?;
                     staged.push((i,mean,l1));
@@ -1001,7 +1084,7 @@ impl DirectionalFrontier{
                 DirectionalTaskKind::Pending=>return Err("unresolved directional task"),
                 DirectionalTaskKind::Row(row)=>{
                     let v=self.resident.observe(row,uv)?;
-                    field=field.add(v.field);error+=v.model_error;terms+=1;
+                    field=field.add(v.field);error+=v.model_error;terms+=v.terms;
                 },
                 DirectionalTaskKind::Source(first)=>{
                     for j in (0..9).rev(){todo.push((first+j,uv));}
@@ -1042,6 +1125,33 @@ mod directional_frontier_tests{
         assert_eq!(f.generation(),before+1);
         assert!(f.observe(uv).unwrap().observation.field.sub(out.field).power()>0.);
         let source=MomentSource::new(&[WaveSection::Uniform(real(1.))],0,3,0).unwrap();
-        assert!(DirectionalFrontier::new(source,[0.;2],[0.01;2],v,1,10000).is_err());
+        let wide=DirectionalView{half:[1.;2],..v};
+        assert!(DirectionalFrontier::new(source,[0.;2],[0.01;2],wide,1,10000).is_err());
+    }
+}
+
+#[cfg(test)]
+mod directional_quadratic_tests{
+    use super::*;
+    #[test]fn quadratic_root_and_signed_edit_match_dense(){
+        let h=0.004;let depth=3;let n=27;let src=MomentSource::new(&[WaveSection::Uniform(real(1.))],0,depth,0).unwrap();
+        let v=DirectionalView{center:[10.,0.],half:[h;2],gap:10.,wavelength:0.001,tolerance:0.001};
+        let (mut f,w)=DirectionalFrontier::new(src,[0.;2],[h;2],v,1,100).unwrap();
+        assert_eq!(w.pair_tests,1);assert_eq!(w.acquisition.moment_coordinates,6);
+        for edited in [false,true]{
+            if edited{f.edit_texel(1,2,real(-1.)).unwrap();}
+            for uv in [[0.,0.],[-1.,1.],[0.21,-0.73]]{
+                let mut exact=Complex::default();let k=TAU/v.wavelength;
+                for y in 0..n{for x in 0..n{
+                    let dx=v.center[0]+h*uv[0]-h*((2.*x as f64+1.)/n as f64-1.);
+                    let dy=h*uv[1]-h*((2.*y as f64+1.)/n as f64-1.);
+                    let r=dx.hypot(dy).hypot(v.gap);
+                    let sign=if edited&&x==1&&y==2{-1.}else{1.};
+                    exact=exact.add(Complex{re:1.,im:-k*r}.mul(Complex::cis(k*r)).scale(sign*v.gap/(TAU*r*r*r)*4.*h*h/(n*n) as f64));
+                }}
+                let o=f.observe(uv).unwrap().observation;
+                assert_eq!(o.terms,6);assert!(o.field.sub(exact).power().sqrt()<=o.model_error+1e-10);
+            }
+        }
     }
 }
