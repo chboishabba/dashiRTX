@@ -276,3 +276,24 @@ wave transport and resident patches. No novelty claim for bokeh,
 defocus, diffraction, adjoints or temporal patch updates themselves.
 Specific earlier radar edge-refractance donor remains unlocated;
 no claim that radio and optical physical boundary solutions coincide.
+
+
+### Caustic projection, conservative multiscale flow and delta height maps
+
+Classical fold catastrophe normal form, pushforward measures,
+half-open preimage partitions, scalar conservation laws (Burgers/
+Godunov), finite-volume face cancellation, Berger-Colella AMR/
+reflux, LES covariance and multiresolution solvers retain original
+attribution. Recent comparisons and source links are in
+[the controlling roadmap](RTX_P0_ROADMAP.md). Caustic design source
+atlas already includes Light in Power and extended-source design;
+Guided ReSTIR FG+ 2026 and manifold path sampling are concrete
+rendering comparators, not invented here. The local contribution
+is a restricted numerical pullback, map-error guard at a singular
+projection, retained old/new segment endpoint delta and explicit
+coarse-state nonfactorability with oriented flux ownership. No
+novelty claim for square-root fold distribution, finite-volume
+telescoping, covariance or ordinary binary search. Phase constants
+and selected FFT reuse existing Bishop and CORE owners; no fastest
+performance claim. Phasis details in user attachment remain
+unverified, not source adoption.
