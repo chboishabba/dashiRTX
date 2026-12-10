@@ -157,3 +157,22 @@ invalidate observer receipts and reopen complete affected support;
 native dense PPM and actual resident sparse patches are separate
 presentation costs. Record equivalent physical fidelity and coverage
 before reporting acquisition or speed improvements.
+
+
+### Caustic and multiscale physics controls
+
+[Controlling roadmap](../RTX_P0_ROADMAP.md) now includes D5a/D6a-D6d:
+physical caustic producer, finite world dynamics, conservative 369
+space-time hierarchy and coupled optics/delta demo. Standalone
+native/src/caustic_chart.rs and coarse_flow.rs supply restricted
+fold/height-ray detector integration, signed geometry edits and
+scalar conservation controls. Not a native physical lens, NS
+solver or completed renderer; native tests unexecuted.
+Independent executed models:
+[fold and coarse flow](tests/caustic_flow_reference.py),
+[boundary error](tests/caustic_boundary_reference.py),
+[height-ray edits](tests/height_ray_reference.py),
+[visual proof/control](tests/caustic_flow.svg) and its
+[generator](tests/caustic_flow_visual.py). Python/SymPy checks
+and visual inspection performed locally, no CI. Continue to D0/D1
+first native room; do not block on the expanded physics phase.
