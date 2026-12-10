@@ -349,14 +349,14 @@ struct SceneTerm {mass:I, hull:I, contribution:I, dirty:bool}
 struct SceneCut {terms:BTreeMap<usize,SceneTerm>, total:I,best:I,generation:u64}
 #[derive(Clone,Copy,Debug,Default)]
 pub struct OrientedSceneWork {pub acquired:usize,pub refreshed:usize,
-    pub opened:usize,pub blocker_tests:usize}
+    pub opened:usize,pub blocker_tests:usize,pub dependency_rows:usize}
 #[derive(Clone,Copy,Debug,Default)]
 pub struct OrientedSceneRevisionWork{pub recertified_pairs:usize,pub retained_pairs:usize,
     pub dirty_terms:usize,pub kernel_cells:usize,pub blocker_tests:usize,
     pub transported_nodes:usize}
 /// Checked positive diagonal scaling of the complete root comparison.
 #[derive(Clone,Debug)]
-struct SceneCertificate{q:I,weights:Vec<I>,row_upper:Vec<I>,caps:Vec<I>}
+struct SceneCertificate{q:I,weights:Vec<I>,row_upper:Vec<I>,caps:Vec<I>,matrix:Vec<Vec<I>>}
 pub struct OrientedSceneResident {
     blockers:Vec<Surface>, surfaces:Vec<OrientedSurface>, regions:BTreeMap<(usize,usize),OrientedRegion>,
     root_mass:BTreeMap<(usize,usize),I>, nodes:Vec<FieldNode>,
@@ -404,7 +404,7 @@ impl OrientedSceneResident {
                 let r=I::exact(e).quotient(I::exact(SCALE-q))?;
                 let caps=weights.iter().map(|&w|Ok(I::exact(w.mul(r)?.endpoints()[1])))
                     .collect::<R<Vec<_>>>()?;
-                return Ok(SceneCertificate{q:I::new(0,q)?,weights,row_upper:rows,caps})
+                return Ok(SceneCertificate{q:I::new(0,q)?,weights,row_upper:rows,caps,matrix:a})
             }
             if step==64{break}
             // Truncated positive Neumann candidate: w <- 1+A w.
@@ -580,10 +580,48 @@ impl OrientedSceneResident {
             if !self.cuts.contains_key(&id)&&(per_row<need||self.retained_terms()+need>self.term_limit){continue}
             let (_,w)=self.tighten(id,per_row,tolerance)?;
             total.acquired+=w.acquired;total.refreshed+=w.refreshed;
-            total.opened+=w.opened;total.blocker_tests+=w.blocker_tests;rows+=1;
+            total.opened+=w.opened;total.blocker_tests+=w.blocker_tests;
+            total.dependency_rows+=w.dependency_rows;rows+=1;
         }
         Ok((rows,total))
     }
+    /// Four-hop reverse influence on normalized root coordinates.
+    /// This is a bounded ordering heuristic, NOT a certified error
+    /// attribution or completeness claim. All admitted row equations
+    /// continue to consume complete cuts and the checked certificate.
+    fn dependency_leaf(&self,target:usize,splittable:bool)->R<Option<usize>>{
+        let cert=&self.certificate;let n=self.surfaces.len();
+        let mut frontier=vec![zero();n];frontier[target]=one();
+        let mut influence=vec![zero();n];
+        for _ in 0..4{
+            let mut next=vec![zero();n];
+            for i in 0..n{for j in 0..n{
+                let a=cert.matrix[i][j].mul(cert.weights[j])?.quotient(cert.weights[i])?;
+                next[j]=next[j].add(frontier[i].mul(a)?)?;
+            }}
+            for j in 0..n{influence[j]=influence[j].add(next[j])?;}
+            frontier=next;
+        }
+        let mut best=None;let mut score=0;
+        for (id,node) in self.nodes.iter().enumerate(){
+            let j=node.surface;
+            if j==target||node.children.is_some()||influence[j].endpoints()[1]==0{continue}
+            if splittable&&(self.nodes.len()+2>self.node_limit||split(node.domain)?.is_none()){continue}
+            let x=I::exact(width(node.field)).quotient(cert.weights[j])?
+                .mul(influence[j])?.endpoints()[1];
+            if x>score{score=x;best=Some(id);}
+        }
+        Ok(best)
+    }
+    fn row_budget_ready(&self,id:usize,budget:usize)->bool{
+        if let Some(c)=self.cuts.get(&id){
+            c.terms.values().filter(|t|t.dirty).count()<=budget
+        }else{
+            let need=self.roots.len()-1;
+            budget>=need&&self.retained_terms()+need<=self.term_limit
+        }
+    }
+
     /// Return a sound exact-point constraint from one containing leaf.
     /// A closed-boundary point belongs to both leaves; either enclosure
     /// is valid for the point. Global observe still returns their hull.
@@ -601,7 +639,7 @@ impl OrientedSceneResident {
             else if selected.map_or(true,|j|width(n.field)>width(self.nodes[j].field)){selected=Some(i);}
         }
         let id=selected.ok_or("scene missing point")?;
-        let hint=if self.nodes.len()+2<=self.node_limit&&split(self.nodes[id].domain)?.is_some(){Some(id)}else{None};
+        let mut hint=if self.nodes.len()+2<=self.node_limit&&split(self.nodes[id].domain)?.is_some(){Some(id)}else{None};
         let need=self.roots.len()-1;
         if !self.cuts.contains_key(&id){
             if self.retained_terms()+need>self.term_limit{
@@ -609,10 +647,34 @@ impl OrientedSceneResident {
             }
             if budget<need{return Ok((self.nodes[id].field,hint,OrientedSceneWork::default(),true))}
         }
-        let (z,w)=self.tighten(id,budget,tolerance)?;
-        let more=self.cuts[&id].terms.values().any(|t|t.dirty)||
+        let (mut z,mut w)=self.tighten(id,budget,tolerance)?;
+        let mut more=self.cuts[&id].terms.values().any(|t|t.dirty)||
             (width(z)>tolerance&&self.retained_terms()<self.term_limit&&
              self.cuts[&id].terms.keys().any(|&j|self.nodes[j].children.is_some()));
+        if width(z)>tolerance&&!self.cuts[&id].terms.values().any(|t|t.dirty){
+            // At most one upstream row per probe; share the same
+            // acquisition reservation with the receiver. A subsequent
+            // zero-acquisition receiver refresh consumes new hulls.
+            // If scoring arithmetic refuses, retain the ordinary path.
+            if let Ok(Some(j))=self.dependency_leaf(surface,false){
+                let left=budget-w.acquired;
+                if self.row_budget_ready(j,left){
+                    let (_,dep)=self.tighten(j,left,tolerance)?;
+                    w.acquired+=dep.acquired;w.refreshed+=dep.refreshed;
+                    w.opened+=dep.opened;w.blocker_tests+=dep.blocker_tests;
+                    w.dependency_rows+=1;
+                    let (new,refresh)=self.tighten(id,0,tolerance)?;
+                    z=new;w.refreshed+=refresh.refreshed;
+                }else{more=true;}
+            }
+            // Alternate target and upstream split opportunities as
+            // acquisition progresses. The caller's split budget remains
+            // authoritative; a hint is never an observation certificate.
+            if width(z)>tolerance&&(hint.is_none()||self.sweep_cursor%2==0){
+                if let Ok(Some(j))=self.dependency_leaf(surface,true){hint=Some(j);}
+            }
+            self.sweep_cursor=(self.sweep_cursor+1)%self.nodes.len();
+        }
         Ok((z,hint,w,more))
     }
 
@@ -753,6 +815,22 @@ mod scene_tests{
         let (_,w)=scene.tighten(0,0,0).unwrap();assert_eq!(w.acquired,0);
         scene.edit_blocker(0,None,3).unwrap();
         assert_eq!(scene.tighten(0,1,0).unwrap().1.acquired,1);
+    }
+    #[test]fn weighted_admission_and_signed_emission_revision(){
+        let p=OrientedPatch::new([0,0,0],[4,0,0],[0,4,0]).unwrap();
+        let surfaces=[OrientedSurface{patch:p,emission:one(),reflectance:one()};3];
+        let mut m=BTreeMap::new();
+        for i in 0..3{for j in 0..3{if i!=j{
+            let a=if i==0{I::ratio(3,4).unwrap()}else if j==0{I::ratio(1,8).unwrap()}else{zero()};
+            m.insert((i,j),a);
+        }}}
+        let c=OrientedSceneResident::prior(&surfaces,&m).unwrap();
+        assert!(c.q.endpoints()[1]<SCALE&&c.weights[0]!=one());
+        let mut scene=OrientedSceneResident::new(vec![surfaces[0]],vec![],1,8,8).unwrap();
+        let (old,_)=scene.tighten(0,0,0).unwrap();assert_eq!(old,one());
+        let two=I::exact(2*SCALE);
+        scene.edit_material(0,two,one()).unwrap();assert_eq!(scene.field(0).unwrap(),two);
+        scene.edit_material(0,zero(),one()).unwrap();assert_eq!(scene.field(0).unwrap(),zero());
     }
     #[test]fn combined_admission_does_not_assume_unit_scene_mass(){
         let p=OrientedPatch::new([0,0,0],[4,0,0],[0,4,0]).unwrap();
