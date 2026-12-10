@@ -347,3 +347,58 @@ mod pull_tests{
         assert_eq!(row.source_error_bound(|_|Ok(3)),Ok(6));
     }
 }
+
+
+// Steinberg and Pharr, Wave Tracing (CGF 2026, 10.1111/cgf.70322):
+// region transport retains spatial, directional and correlation
+// information. The following is a classical exact one-axis moment
+// shear, not their elliptical-cone or Wigner scattering solver.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct BeamMoments { xx:i128, xk:i128, kk:i128 }
+impl BeamMoments {
+    pub fn new(xx:i128,xk:i128,kk:i128)->Option<Self>{
+        let s=Self{xx,xk,kk};
+        if xx<0||kk<0||s.determinant()?<0{None}else{Some(s)}
+    }
+    pub fn entries(self)->[i128;3]{[self.xx,self.xk,self.kk]}
+    pub fn determinant(self)->Option<i128>{
+        self.xx.checked_mul(self.kk)?.checked_sub(self.xk.checked_mul(self.xk)?)
+    }
+    /// In one transverse paraxial coordinate x'=x+t*k, k'=k,
+    /// with a common integer moment unit and integral t. No Gaussian
+    /// tail truncation, wave uncertainty or physical-unit claim.
+    pub fn drift(self,t:i128)->Option<Self>{
+        let cross=self.xk.checked_add(t.checked_mul(self.kk)?)?;
+        let xx=self.xx.checked_add(t.checked_mul(self.xk)?)?
+            .checked_add(t.checked_mul(cross)?)?;
+        Self::new(xx,cross,self.kk)
+    }
+}
+impl Wave {
+    /// Signed detector power innovation, not power of the innovation.
+    /// Caller supplies amplitudes in the SAME coherent mode and units.
+    pub fn power_delta(self,delta:Self)->Option<i128>{
+        let inner=self.re.checked_mul(delta.re)?
+            .checked_add(self.im.checked_mul(delta.im)?)?;
+        inner.checked_mul(2)?.checked_add(delta.power()?)
+    }
+}
+#[cfg(test)]
+mod beam_moment_tests {
+    use super::*;
+    #[test]fn moment_shear_preserves_area_and_composes(){
+        let b=BeamMoments::new(5,-2,3).unwrap();
+        for a in -8..9{for c in -8..9{
+            let d=b.drift(a).unwrap();
+            assert_eq!(d.determinant(),b.determinant());
+            assert_eq!(d.drift(c),b.drift(a+c));
+            assert_eq!(d.drift(-a),Some(b));
+        }}
+        assert!(BeamMoments::new(1,2,1).is_none());
+    }
+    #[test]fn signed_coherent_revision(){
+        let a=Wave{re:3,im:4};let d=Wave{re:-3,im:-4};
+        assert_eq!(a.power_delta(d),Some(-25));
+        assert_eq!(a.power().unwrap()+a.power_delta(d).unwrap(),a.add(d).unwrap().power().unwrap());
+    }
+}
