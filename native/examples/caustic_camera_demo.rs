@@ -31,6 +31,7 @@ fn check(name:&str,d:&PlaneDetector,c:Camera,lens:&Lens,s:ReceiverSpectrum,
     }
     println!("{name} warm_us={elapsed} cold_camera_us={} warm={w:?} cold={cw:?} admitted={}/{} dense_payload_bytes={}",
         t.elapsed().as_micros(),v.admission().iter().filter(|&&a|a).count(),c.width*c.height,6*c.width*c.height);
+    println!("{name} illuminated={:?}",f.illumination_admission()?);
     Ok(())
 }
 fn main()->R<()>{
@@ -49,9 +50,34 @@ fn main()->R<()>{
         PupilSample{offset:[0,-8000],weight:1}]};
     let mut bins=vec![0;471];bins[190]=1;bins[250]=1;
     let s=ReceiverSpectrum::new(&bins,20)?;
-    let t=Instant::now();let (mut f,w)=CausticCamera::new(&d,c,20000,lens.clone(),s,budget)?;
-    let mut v=CausticView::checkpoint(&f)?;println!("initial_us={} work={w:?}",t.elapsed().as_micros());
+    let t=Instant::now();
+    let (mut f,w)=CausticCamera::new_progressive(&d,c,20000,lens.clone(),s,budget,128)?;
+    let mut v=CausticView::checkpoint(&f)?;
+    println!("initial_us={} work={w:?} illuminated={:?}",t.elapsed().as_micros(),f.illumination_admission()?);
+    images(out,"progress_0",c.width,c.height,&v)?;
+    let mut round=0;
+    while f.pending_pairs()!=0{
+        round+=1;
+        let t=Instant::now();let w=f.refine(&d,1024,budget)?;let copied=v.apply(&f)?;
+        println!("progress={round} us={} copies={copied} work={w:?} illuminated={:?}",
+            t.elapsed().as_micros(),f.illumination_admission()?);
+        images(out,&format!("progress_{round}"),c.width,c.height,&v)?;
+    }
+    let (cold,_)=CausticCamera::new(&d,c,20000,lens.clone(),s,budget)?;
+    if v.pixels()!=cold.frame().pixels()||v.admission()!=cold.admission(){
+        return Err("progressive/lattice mismatch".into())
+    }
     images(out,"focused",c.width,c.height,&v)?;
+    for precision in [256,1024]{
+        let t=Instant::now();let w=f.refine_precision(&d,precision,budget)?;let copied=v.apply(&f)?;
+        println!("precision={precision} us={} copies={copied} work={w:?} illuminated={:?}",
+            t.elapsed().as_micros(),f.illumination_admission()?);
+        images(out,&format!("precision_{precision}"),c.width,c.height,&v)?;
+    }
+    f.restore_precision(budget)?;v.apply(&f)?;
+    if v.pixels()!=cold.frame().pixels()||v.admission()!=cold.admission(){
+        return Err("precision restore mismatch".into())
+    }
     lens.focus=40000;
     let t=Instant::now();let w=f.relens(&d,lens.clone(),budget)?;let copied=v.apply(&f)?;
     println!("focus_receiver_copies={copied}");
