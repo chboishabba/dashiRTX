@@ -193,10 +193,11 @@ fn blocker_patch(b:Surface)->R<OrientedPatch>{
     OrientedPatch::new(b.bounds.lo,u,v)
 }
 fn nearest_hit(surfaces:&[OrientedSurface],blockers:&[Surface],
-    exclude:Option<usize>,origin:Vector,ray:Vector)->R<FirstHit>{
+    exclude:Option<usize>,origin:Vector,ray:Vector,tests:&mut usize)->R<FirstHit>{
     let mut hits=Vec::new();
     for (i,s) in surfaces.iter().enumerate(){
         if Some(i)==exclude{continue}
+        *tests+=1;
         match ray_candidate(origin,ray,&s.patch)?{
             RayCandidate::Miss=>(),
             RayCandidate::Maybe=>return Ok(FirstHit::Unresolved),
@@ -205,6 +206,7 @@ fn nearest_hit(surfaces:&[OrientedSurface],blockers:&[Surface],
         }
     }
     for &b in blockers{
+        *tests+=1;
         match ray_candidate(origin,ray,&blocker_patch(b)?)?{
             RayCandidate::Miss=>(),
             RayCandidate::Maybe=>return Ok(FirstHit::Unresolved),
@@ -229,9 +231,11 @@ struct AngularCell{face:usize,uv:Domain,mass:I,hit:FirstHit}
 struct AngularCut{cells:Vec<AngularCell>}
 #[derive(Clone,Copy,Debug)]
 pub struct AngularReceipt{pub acquired:usize,pub active_cells:usize,
-    pub unresolved_mass:I,pub incoming:I,pub field:I}
+    pub unresolved_mass:I,pub incoming:I,pub field:I,
+    pub hit_tests:usize,pub term_evaluations:usize,pub priority_entries:usize,
+    pub domain_nodes:usize,pub copied_cells:usize}
 fn angular_cell(surfaces:&[OrientedSurface],blockers:&[Surface],receiver:usize,
-    origin:Vector,face:usize,uv:Domain)->R<AngularCell>{
+    origin:Vector,face:usize,uv:Domain,tests:&mut usize)->R<AngularCell>{
     let [a,b]=uv;
     let minus=I::exact(-SCALE);
     let d=match face{
@@ -244,7 +248,7 @@ fn angular_cell(surfaces:&[OrientedSurface],blockers:&[Surface],receiver:usize,
     let norm2=d[0].square()?.add(d[1].square()?)?.add(d[2].square()?)?;
     let area=I::exact(width(a)).mul(I::exact(width(b)))?;
     let mass=unit(area.mul(d[2])?.quotient(pi.mul(norm2.square()?)?)?)?;
-    let hit=nearest_hit(surfaces,blockers,Some(receiver),origin,ray)?;
+    let hit=nearest_hit(surfaces,blockers,Some(receiver),origin,ray,tests)?;
     Ok(AngularCell{face,uv,mass,hit})
 }
 
@@ -622,6 +626,10 @@ impl OrientedSceneResident {
     pub fn contraction_weights(&self)->&[I]{&self.certificate.weights}
     pub fn field(&self,node:usize)->R<I>{Ok(self.nodes.get(node).ok_or("scene node")?.field)}
     pub fn domain(&self,node:usize)->R<Domain>{Ok(self.nodes.get(node).ok_or("scene node")?.domain)}
+    pub fn logical_inventory(&self)->[usize;6]{
+        [self.surfaces.len(),self.nodes.len(),self.regions.len(),self.cuts.len(),
+            self.retained_terms(),self.angular.values().map(|c|c.cells.len()).sum()]
+    }
     pub fn retained_terms(&self)->usize{self.cuts.values().map(|c|c.terms.len()).sum()}
     fn term(&self,receiver:usize,source:usize,w:&mut OrientedSceneWork)->R<SceneTerm>{
         let r=self.nodes[receiver];let s=self.nodes[source];
@@ -836,18 +844,27 @@ impl OrientedSceneResident {
     /// supplies a physical origin and nonzero ray (not necessarily
     /// unit length). Unresolved ordering is never rendered as a hit.
     pub fn first_hit_ray(&self,origin:Vector,ray:Vector)->R<FirstHit>{
+        self.first_hit_ray_counted(origin,ray).map(|(hit,_)|hit)
+    }
+    pub fn first_hit_ray_counted(&self,origin:Vector,ray:Vector)->R<(FirstHit,usize)>{
         if !self.first_hit||ray.iter().all(|v|{let [l,h]=v.endpoints();l<=0&&h>=0}){
             return Err("scene first-hit ray")
         }
-        nearest_hit(&self.surfaces,&self.blockers,None,origin,ray)
+        let mut tests=0;
+        let hit=nearest_hit(&self.surfaces,&self.blockers,None,origin,ray,&mut tests)?;
+        Ok((hit,tests))
     }
     /// Complete normalized receiver-domain observation; hull all
     /// intersecting leaf bounds. Useful when a ray hit is an interval.
     pub fn observe_domain(&self,surface:usize,domain:Domain)->R<I>{
+        self.observe_domain_counted(surface,domain).map(|(field,_)|field)
+    }
+    pub fn observe_domain_counted(&self,surface:usize,domain:Domain)->R<(I,usize)>{
         if !valid_domain(domain){return Err("scene receiver domain")}
         let root=*self.roots.get(surface).ok_or("scene surface")?;
-        let mut stack=vec![root];let mut result:Option<I>=None;
+        let mut stack=vec![root];let mut result:Option<I>=None;let mut visits=0;
         while let Some(i)=stack.pop(){
+            visits+=1;
             let n=self.nodes[i];
             if !(0..2).all(|a|{
                 let [l,h]=n.domain[a].endpoints();let [x,y]=domain[a].endpoints();
@@ -856,7 +873,7 @@ impl OrientedSceneResident {
             if let Some([a,b])=n.children{stack.push(a);stack.push(b);}
             else{result=Some(match result{None=>n.field,Some(x)=>field_hull(x,n.field)?});}
         }
-        result.ok_or("scene missing domain")
+        Ok((result.ok_or("scene missing domain")?,visits))
     }
     /// Persistent complete angular cut, independent explicit cell
     /// acquisition reservation. Unresolved cells contribute [0, mass
@@ -872,59 +889,76 @@ impl OrientedSceneResident {
         let origin=self.surfaces[n.surface].patch.points(n.domain)?;
         let other=self.angular.values().map(|c|c.cells.len()).sum::<usize>()
             -self.angular.get(&id).map_or(0,|c|c.cells.len());
-        let mut acquired=0;
+        let mut acquired=0;let mut hit_tests=0;let mut term_evaluations=0;
+        let mut priority_entries=0;let mut domain_nodes=0;
+        let copied_cells=self.angular.get(&id).map_or(0,|c|c.cells.len());
         let mut cut=if let Some(c)=self.angular.get(&id){c.clone()}else{
             if budget<5||other+5>262144{return Err("scene angular complete faces budget")}
             let wide=I::new(-SCALE,SCALE)?;let pos=I::new(0,SCALE)?;
             let mut cells=Vec::new();
             for face in 0..5{
                 cells.push(angular_cell(&self.surfaces,&self.blockers,n.surface,origin,face,
-                    if face==0{[wide,wide]}else{[wide,pos]})?);
+                    if face==0{[wide,wide]}else{[wide,pos]},&mut hit_tests)?);
             }
             acquired=5;AngularCut{cells}
         };
-        let integral=|cut:&AngularCut|->R<(I,I)>{
-            let cap=self.roots.iter().enumerate().filter(|(j,_)|*j!=n.surface)
-                .map(|(_,&j)|self.nodes[j].field.endpoints()[1]).max().unwrap_or(0);
-            let mut incoming=zero();let mut unknown=zero();
-            for c in &cut.cells{
-                let z=match c.hit{
-                    FirstHit::Surface{index,domain}=>c.mass.mul(self.observe_domain(index,domain)?)?,
-                    FirstHit::Unresolved=>{
-                        unknown=unknown.add(I::new(0,c.mass.endpoints()[1])?)?;
-                        I::new(0,c.mass.mul(I::exact(cap))?.endpoints()[1])?
-                    },
-                    _=>zero(),
-                };
-                incoming=incoming.add(z)?;
+        // Freeze the current source field witness during this query.
+        // Refresh each retained contribution once, then replace only
+        // the opened cell's endpoints. No full integral per split.
+        let cap=self.roots.iter().enumerate().filter(|(j,_)|*j!=n.surface)
+            .map(|(_,&j)|self.nodes[j].field.endpoints()[1]).max().unwrap_or(0);
+        let contribution=|c:&AngularCell,visits:&mut usize|->R<(I,I)>{
+            match c.hit{
+                FirstHit::Surface{index,domain}=>{
+                    let (f,v)=self.observe_domain_counted(index,domain)?;*visits+=v;
+                    Ok((c.mass.mul(f)?,zero()))
+                },
+                FirstHit::Unresolved=>Ok((
+                    I::new(0,c.mass.mul(I::exact(cap))?.endpoints()[1])?,
+                    I::new(0,c.mass.endpoints()[1])?)),
+                _=>Ok((zero(),zero())),
             }
-            Ok((clip(incoming,0,cap)?,unit(unknown)?))
         };
-        let (mut incoming,mut unknown)=integral(&cut)?;
+        let priority=|c:&AngularCell|->R<i128>{
+            if split(c.uv)?.is_none(){return Ok(0)}
+            Ok(match c.hit{FirstHit::Unresolved=>c.mass.endpoints()[1],
+                FirstHit::Surface{..}=>width(c.mass),_=>0})
+        };
+        let mut terms=Vec::with_capacity(cut.cells.len());
+        let mut queue=BTreeMap::new();let mut total=zero();let mut unknown_total=zero();
+        for (j,c) in cut.cells.iter().enumerate(){
+            let (x,u)=contribution(c,&mut domain_nodes)?;term_evaluations+=1;
+            total=total.add(x)?;unknown_total=unknown_total.add(u)?;terms.push((x,u));
+            let score=priority(c)?;priority_entries+=1;
+            // Reverse index preserves the previous first-in-vector tie break.
+            if score>0{queue.insert((score,std::cmp::Reverse(j)),j);}
+        }
+        let mut incoming=clip(total,0,cap)?;
+        let mut unknown=unit(unknown_total)?;
         let material=self.surfaces[n.surface];
         let mut field=meet(n.field,material.emission.add(material.reflectance.mul(incoming)?)?)?;
         while width(field)>tolerance&&acquired+2<=budget&&cut.cells.len()<8191&&other+cut.cells.len()<262144{
-            let mut choice=None;let mut score=0;
-            for (i,c) in cut.cells.iter().enumerate(){
-                if split(c.uv)?.is_none(){continue}
-                let v=match c.hit{
-                    FirstHit::Unresolved=>c.mass.endpoints()[1],
-                    FirstHit::Surface{..}=>width(c.mass),
-                    _=>0,
-                };
-                if v>score{score=v;choice=Some(i);}
-            }
-            let Some(k)=choice else{break};
+            let Some((_,k))=queue.pop_last() else{break};
             let c=cut.cells[k];let [a,b]=split(c.uv)?.ok_or("angular split")?;
-            let l=angular_cell(&self.surfaces,&self.blockers,n.surface,origin,c.face,a)?;
-            let r=angular_cell(&self.surfaces,&self.blockers,n.surface,origin,c.face,b)?;
-            cut.cells[k]=l;cut.cells.push(r);acquired+=2;
-            let (next,u)=integral(&cut)?;incoming=meet(incoming,next)?;unknown=u;
+            let l=angular_cell(&self.surfaces,&self.blockers,n.surface,origin,c.face,a,&mut hit_tests)?;
+            let r=angular_cell(&self.surfaces,&self.blockers,n.surface,origin,c.face,b,&mut hit_tests)?;
+            let left=contribution(&l,&mut domain_nodes)?;let right=contribution(&r,&mut domain_nodes)?;
+            term_evaluations+=2;
+            total=endpoint_replace(total,terms[k].0,left.0.add(right.0)?)?;
+            unknown_total=endpoint_replace(unknown_total,terms[k].1,left.1.add(right.1)?)?;
+            let j=cut.cells.len();
+            cut.cells[k]=l;cut.cells.push(r);terms[k]=left;terms.push(right);acquired+=2;
+            for (idx,cell) in [(k,l),(j,r)]{
+                let score=priority(&cell)?;priority_entries+=1;
+                if score>0{queue.insert((score,std::cmp::Reverse(idx)),idx);}
+            }
+            incoming=meet(incoming,clip(total,0,cap)?)?;unknown=unit(unknown_total)?;
             field=meet(field,material.emission.add(material.reflectance.mul(incoming)?)?)?;
         }
         let active_cells=cut.cells.len();
         self.publish_field(id,field)?;self.angular.insert(id,cut);
-        Ok(AngularReceipt{acquired,active_cells,unresolved_mass:unknown,incoming,field})
+        Ok(AngularReceipt{acquired,active_cells,unresolved_mass:unknown,incoming,field,
+            hit_tests,term_evaluations,priority_entries,domain_nodes,copied_cells})
     }
 
     /// Observe a normalized exact chart point. Boundary points take
