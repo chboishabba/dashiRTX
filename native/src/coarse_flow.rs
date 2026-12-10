@@ -182,3 +182,66 @@ mod time_tests{
         }
     }
 }
+
+
+/// Common-denominator mass and momentum transfer, applicable to a
+/// supplied particle-to-grid stencil. PF-FLIP (Braun, Bender, Thuerey
+/// 2025) motivates consistent transport; Cirrus (Wang et al. 2025)
+/// motivates shared particle/grid state; adaptive VPM (Balty et al.
+/// 2026) motivates refinement/coarsening. This is a classical
+/// conservative deposition primitive, not a reproduction of their
+/// interpolation, flow-map, pressure or vortex evolution solvers.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct Conserved {
+    pub mass:u128,
+    pub momentum:[i128;3],
+}
+impl Conserved {
+    pub fn add(self,b:Self)->R<Self>{
+        let mut p=[0;3];
+        for k in 0..3{p[k]=self.momentum[k].checked_add(b.momentum[k]).ok_or("momentum sum")?;}
+        Ok(Self{mass:self.mass.checked_add(b.mass).ok_or("mass sum")?,momentum:p})
+    }
+    fn weighted(self,w:u64)->R<Self>{
+        let mut p=[0;3];
+        for k in 0..3{p[k]=self.momentum[k].checked_mul(i128::from(w)).ok_or("momentum weight")?;}
+        Ok(Self{mass:self.mass.checked_mul(u128::from(w)).ok_or("mass weight")?,momentum:p})
+    }
+}
+/// Each stencil is a partition of the same declared denominator.
+/// Output is in units of input/den; do NOT round each child separately.
+/// Duplicate destinations are summed, not silently discarded. Bounds
+/// are explicit and all publication is transactional on success.
+pub fn deposit(particles:&[(Conserved,Vec<(usize,u64)>)],cells:usize,den:u64)
+    ->R<(Vec<Conserved>,usize)>{
+    if cells==0||cells>1_000_000||den==0||particles.len()>1_000_000{
+        return Err("particle grid extent")
+    }
+    let mut out=vec![Conserved::default();cells];let mut visits=0usize;
+    for (q,weights) in particles{
+        if weights.is_empty()||weights.len()>cells{return Err("particle stencil extent")}
+        let total=weights.iter().try_fold(0u64,|a,&(_,w)|a.checked_add(w).ok_or("stencil weight sum"))?;
+        if total!=den{return Err("particle stencil not partition")}
+        visits=visits.checked_add(weights.len()).ok_or("particle grid work")?;
+        if visits>10_000_000{return Err("particle grid budget")}
+        for &(j,w) in weights{
+            if j>=cells{return Err("particle grid index")}
+            out[j]=out[j].add(q.weighted(w)?)?;
+        }
+    }
+    Ok((out,visits))
+}
+#[cfg(test)]
+mod deposition_tests{
+    use super::*;
+    #[test]fn same_partition_transports_mass_and_signed_momentum(){
+        let a=Conserved{mass:9,momentum:[-4,6,2]};
+        let b=Conserved{mass:5,momentum:[3,-1,8]};
+        let (v,work)=deposit(&[(a,vec![(0,1),(1,2),(2,6)]),
+            (b,vec![(1,4),(2,5)])],3,9).unwrap();
+        let sum=v.into_iter().try_fold(Conserved::default(),|x,y|x.add(y)).unwrap();
+        assert_eq!(sum,a.add(b).unwrap().weighted(9).unwrap());
+        assert_eq!(work,5);
+        assert!(deposit(&[(a,vec![(0,8)])],3,9).is_err());
+    }
+}
