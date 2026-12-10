@@ -2,7 +2,7 @@
 //! PPM files are generated locally, not checked-in fabricated render results.
 use dashi_native_fourier::selected_bounds::{Interval as I,SCALE};
 use dashi_rtx_core_integration::bounded_oriented::{
-    OrientedPatch,OrientedSurface,OrientedSceneResident,FirstHit,
+    OrientedPatch,OrientedSurface,OrientedSceneResident,FirstHit,blocker_misses_ray,
 };
 use dashi_rtx::optical_chart::{Surface,Box3,Material};
 use dashi_rtx::operator_chart::{Cie1931Samples,Cie1931Observer,CieSupport,
@@ -108,66 +108,124 @@ fn render(out:&Path,name:&str,scenes:&[OrientedSceneResident],obs:&Cie1931Observ
         counts[0],counts[1],counts[2],counts[3]);
     Ok(admitted)
 }
-/// Actual regional camera consumer: one enclosing ray bundle for
-/// all pixel centres in a tile. Admit only a common physical code;
-/// on refusal split the complete tile, including its boundary pixels.
-/// The dense comparator is never input to this acquisition.
-fn render_tiles(out:&Path,scenes:&[OrientedSceneResident],obs:&Cie1931Observer,
-    w:usize,h:usize)->R<Vec<Option<[u8;3]>>>{
-    let clock=Instant::now();
-    let mut stack=vec![(0usize,0usize,w,h)];
-    let mut admitted=vec![None;w*h];
-    let mut pixels=vec![[255,0,255];w*h];
-    let mut mask=vec![[255,0,255];w*h];
-    let mut nodes=0;let mut terminals=0;let mut ray_tests=0;let mut domain_nodes=0;
-    let mut cie_calls=0;let mut filled=0;let mut counts=[0usize;4];
-    while let Some((x,y,x1,y1))=stack.pop(){
-        nodes+=1;
-        let horizontal=|x:usize|->R<I>{Ok(ratio(18*(2*x+1) as i128,2*w as i128).sub(i(9))?)};
-        let vertical=|y:usize|->R<I>{Ok(i(5).sub(ratio(14*(2*y+1) as i128,2*h as i128))?)};
-        let ray=[I::new(horizontal(x)?.endpoints()[0],horizontal(x1-1)?.endpoints()[1])?,
-            i(20),I::new(vertical(y1-1)?.endpoints()[0],vertical(y)?.endpoints()[1])?];
-        let (hit,tests)=scenes[0].first_hit_ray_counted([i(6),i(-10),i(7)],ray)?;
-        ray_tests+=tests;
-        let (code,k)=match hit{
-            FirstHit::Surface{index,domain}=>{
-                let mut energy_bins=vec![EnergyInterval::exact(0);Cie1931Samples::BINS];
-                for (j,s) in scenes.iter().enumerate(){
-                    let (density,visits)=s.observe_domain_counted(index,domain)?;
-                    domain_nodes+=visits;energy_bins[BINS[j]]=energy(density)?;
-                }
-                cie_calls+=1;
-                match obs.admit_d65_srgb(&energy_bins,&[],&[],DEN)?{
-                    Some(c)=>(c,0),None=>([255,0,255],1)
-                }
-            },
-            FirstHit::Unresolved=>([255,0,255],2),
-            _=>([0,0,0],3)
-        };
-        let width=x1-x;let height=y1-y;
-        if (k==1||k==2)&&(width>1||height>1){
-            if width>=height&&width>1{
-                let mid=x+width/2;stack.push((mid,y,x1,y1));stack.push((x,y,mid,y1));
-            }else{
-                let mid=y+height/2;stack.push((x,mid,x1,y1));stack.push((x,y,x1,mid));
-            }
-            continue
-        }
-        terminals+=1;
-        counts[k]+=width*height;
-        for yy in y..y1{for xx in x..x1{
-            let j=yy*w+xx;pixels[j]=code;filled+=1;
-            admitted[j]=if k==0{Some(code)}else{None};
-            mask[j]=match k{0=>[255,255,255],1=>[255,170,0],2=>[255,0,255],_=>[80,80,80]};
-        }}
+/// Persistent binary image cover. Node identity belongs to one fixed
+/// camera and one declared scene edit stream; never reuse with a cold
+/// scene merely because its integer generation happens to match.
+type Rect=(usize,usize,usize,usize);
+#[derive(Clone,Copy)]
+struct TileCode{generation:[u64;3],epochs:[u64;3],rgb:[u8;3],class:usize}
+struct TileNode{rect:Rect,hit:Option<FirstHit>,code:Option<TileCode>,children:Option<[usize;2]>}
+struct TileResident{w:usize,h:usize,generation:u64,nodes:Vec<TileNode>}
+#[derive(Default,Debug)]
+struct TileEditWork{guard_nodes:usize,blocker_tests:usize,retained_subtrees:usize,invalidated_leaves:usize}
+impl TileResident{
+    fn new(w:usize,h:usize)->Self{
+        Self{w,h,generation:0,nodes:vec![TileNode{
+            rect:(0,0,w,h),hit:None,code:None,children:None}]}
     }
-    assert_eq!(filled,w*h);
-    let compute_us=clock.elapsed().as_micros();let write=Instant::now();
-    let bytes=ppm(&out.join("01_refined_tiles_admitted.ppm"),&pixels,w,h)?
-        +ppm(&out.join("01_refined_tiles_status.ppm"),&mask,w,h)?;
-    println!("tile work: pixels={} nodes={nodes} terminals={terminals} ray_candidate_tests={ray_tests} domain_nodes={domain_nodes} cie_calls={cie_calls} filled_pixels={filled} payload_bytes={} file_bytes={bytes} compute_us={compute_us} write_us={} classes={counts:?}",
-        w*h,6*w*h,write.elapsed().as_micros());
-    Ok(admitted)
+    fn ray(&self,rect:Rect)->R<[I;3]>{
+        let (x,y,x1,y1)=rect;
+        let horizontal=|x:usize|->R<I>{Ok(ratio(18*(2*x+1) as i128,2*self.w as i128).sub(i(9))?)};
+        let vertical=|y:usize|->R<I>{Ok(i(5).sub(ratio(14*(2*y+1) as i128,2*self.h as i128))?)};
+        Ok([I::new(horizontal(x)?.endpoints()[0],horizontal(x1-1)?.endpoints()[1])?,
+            i(20),I::new(vertical(y1-1)?.endpoints()[0],vertical(y)?.endpoints()[1])?])
+    }
+    /// Guard an entire subtree before descending. Only if both old
+    /// and new blocker provably miss its whole ray bundle can we keep
+    /// all descendant geometry. Physical colour is generation-gated.
+    /// The owner calls this once after each successful blocker edit.
+    fn move_blocker(&mut self,old:Surface,new:Surface,next:u64)->R<TileEditWork>{
+        if self.generation.checked_add(1)!=Some(next){return Err("tile revision order".into())}
+        let mut work=TileEditWork::default();let mut stack=vec![0];let mut dirty=Vec::new();
+        while let Some(id)=stack.pop(){
+            work.guard_nodes+=1;
+            let ray=self.ray(self.nodes[id].rect)?;
+            let origin=[i(6),i(-10),i(7)];
+            let a=blocker_misses_ray(old,origin,ray)?;
+            let b=blocker_misses_ray(new,origin,ray)?;
+            work.blocker_tests+=2;
+            if a&&b{work.retained_subtrees+=1;continue}
+            if let Some([l,r])=self.nodes[id].children{stack.extend([l,r]);}
+            else{dirty.push(id);}
+        }
+        work.invalidated_leaves=dirty.len();
+        for id in dirty{self.nodes[id].hit=None;self.nodes[id].code=None;}
+        self.generation=next;Ok(work)
+    }
+    fn render(&mut self,out:&Path,name:&str,scenes:&[OrientedSceneResident],
+        obs:&Cie1931Observer)->R<Vec<Option<[u8;3]>>>{
+        if scenes.len()!=3||scenes.iter().any(|s|s.generation()!=self.generation){
+            return Err("tile scene epoch".into())
+        }
+        let generations=std::array::from_fn(|j|scenes[j].generation());
+        let epochs=std::array::from_fn(|j|scenes[j].field_epoch());
+        let clock=Instant::now();let (w,h)=(self.w,self.h);
+        let mut stack=vec![0usize];let mut admitted=vec![None;w*h];
+        let mut pixels=vec![[255,0,255];w*h];let mut mask=vec![[255,0,255];w*h];
+        let mut visits=0;let mut terminals=0;let mut ray_queries=0;let mut ray_tests=0;
+        let mut hit_reuses=0;let mut code_reuses=0;let mut domain_nodes=0;
+        let mut cie_calls=0;let mut filled=0;let mut counts=[0usize;4];
+        while let Some(id)=stack.pop(){
+            visits+=1;
+            if let Some([a,b])=self.nodes[id].children{stack.extend([b,a]);continue}
+            let rect=self.nodes[id].rect;let (x,y,x1,y1)=rect;
+            let (code,k)=if let Some(c)=self.nodes[id].code.filter(|c|
+                c.generation==generations&&(c.class!=1||c.epochs==epochs)){
+                // An admitted code remains true for the SAME physical
+                // field even as its enclosure is tightened. A spectral
+                // refusal is retried after the field epoch changes.
+                code_reuses+=1;(c.rgb,c.class)
+            }else{
+                let hit=if let Some(hit)=self.nodes[id].hit{hit_reuses+=1;hit}else{
+                    let (hit,tests)=scenes[0].first_hit_ray_counted([i(6),i(-10),i(7)],self.ray(rect)?)?;
+                    ray_queries+=1;ray_tests+=tests;self.nodes[id].hit=Some(hit);hit
+                };
+                let (code,k)=match hit{
+                    FirstHit::Surface{index,domain}=>{
+                        let mut bins=vec![EnergyInterval::exact(0);Cie1931Samples::BINS];
+                        for (j,s) in scenes.iter().enumerate(){
+                            let (density,n)=s.observe_domain_counted(index,domain)?;
+                            domain_nodes+=n;bins[BINS[j]]=energy(density)?;
+                        }
+                        cie_calls+=1;
+                        match obs.admit_d65_srgb(&bins,&[],&[],DEN)?{
+                            Some(c)=>(c,0),None=>([255,0,255],1)
+                        }
+                    },
+                    FirstHit::Unresolved=>([255,0,255],2),
+                    _=>([0,0,0],3)
+                };
+                self.nodes[id].code=Some(TileCode{generation:generations,epochs,rgb:code,class:k});
+                (code,k)
+            };
+            let width=x1-x;let height=y1-y;
+            if (k==1||k==2)&&(width>1||height>1){
+                let rects=if width>=height&&width>1{
+                    let mid=x+width/2;[(x,y,mid,y1),(mid,y,x1,y1)]
+                }else{
+                    let mid=y+height/2;[(x,y,x1,mid),(x,mid,x1,y1)]
+                };
+                let a=self.nodes.len();let b=a+1;
+                for rect in rects{self.nodes.push(TileNode{rect,hit:None,code:None,children:None});}
+                self.nodes[id].children=Some([a,b]);
+                self.nodes[id].hit=None;self.nodes[id].code=None;
+                stack.extend([b,a]);continue
+            }
+            terminals+=1;counts[k]+=width*height;
+            for yy in y..y1{for xx in x..x1{
+                let j=yy*w+xx;pixels[j]=code;filled+=1;
+                admitted[j]=if k==0{Some(code)}else{None};
+                mask[j]=match k{0=>[255,255,255],1=>[255,170,0],2=>[255,0,255],_=>[80,80,80]};
+            }}
+        }
+        assert_eq!(filled,w*h);
+        let compute_us=clock.elapsed().as_micros();let write=Instant::now();
+        let bytes=ppm(&out.join(format!("{name}_tiles_admitted.ppm")),&pixels,w,h)?
+            +ppm(&out.join(format!("{name}_tiles_status.ppm")),&mask,w,h)?;
+        println!("tile work {name}: pixels={} visits={visits} retained_nodes={} terminals={terminals} ray_queries={ray_queries} ray_candidate_tests={ray_tests} hit_reuses={hit_reuses} code_reuses={code_reuses} domain_nodes={domain_nodes} cie_calls={cie_calls} filled_pixels={filled} payload_bytes={} file_bytes={bytes} node_payload_capacity_bytes={} compute_us={compute_us} write_us={} classes={counts:?}",
+            w*h,self.nodes.len(),6*w*h,self.nodes.capacity()*std::mem::size_of::<TileNode>(),write.elapsed().as_micros());
+        Ok(admitted)
+    }
 }
 
 fn refine(s:&mut OrientedSceneResident,depth:usize,angular_budget:usize)->R<()>{
@@ -215,7 +273,10 @@ fn main()->R<()>{
     for (a,b) in coarse.iter().zip(&refined){
         if a.is_some()&&a!=b{return Err("same-scene admission lost or changed".into())}
     }
-    let tiled=render_tiles(out,&scenes,&obs,w,h)?;
+    let mut tile_view=TileResident::new(w,h);
+    let tiled=tile_view.render(out,"01_refined",&scenes,&obs)?;
+    let replay=tile_view.render(out,"01_static_replay",&scenes,&obs)?;
+    if tiled!=replay{return Err("static tile replay mismatch".into())}
     let mut common_tiles=0;let mut dense_only=0;let mut tile_only=0;
     for (a,b) in refined.iter().zip(&tiled){
         match (a,b){
@@ -236,12 +297,32 @@ fn main()->R<()>{
     }
     println!("revision_and_warm_refinement_us={}",revision.elapsed().as_micros());
     let moved=render(out,"02_moved",&scenes,&obs,w,h,&mut cache)?;
+    let edit=tile_view.move_blocker(blocker(4),blocker(7),scenes[0].generation())?;
+    println!("tile edit: {edit:?}");
+    let moved_tiles=tile_view.render(out,"02_moved",&scenes,&obs)?;
+    let mut common_warm_tiles=0;
+    for (a,b) in moved.iter().zip(&moved_tiles){
+        if let (Some(a),Some(b))=(a,b){
+            if a!=b{return Err("moved dense/tile code mismatch".into())}
+            common_warm_tiles+=1;
+        }
+    }
+    println!("moved dense/tile common={common_warm_tiles}");
     let cold_setup=Instant::now();
     let mut cold=(0..3).map(|j|scene(j,7)).collect::<R<Vec<_>>>()?;
     println!("cold_setup_us={}",cold_setup.elapsed().as_micros());
     for s in &cold{println!("cold build={:?}",s.build_work());}
     for s in &mut cold{refine(s,depth,angular_budget)?;}
     let reference=render(out,"03_moved_cold",&cold,&obs,w,h,&mut None)?;
+    let cold_tiles=TileResident::new(w,h).render(out,"03_moved_cold",&cold,&obs)?;
+    let mut common_retained=0;
+    for (a,b) in moved_tiles.iter().zip(&cold_tiles){
+        if let (Some(a),Some(b))=(a,b){
+            if a!=b{return Err("warm/cold tile code mismatch".into())}
+            common_retained+=1;
+        }
+    }
+    println!("warm/cold tile common={common_retained} (zero inconclusive)");
     let mut common=0;
     for (a,b) in moved.iter().zip(&reference){
         if let (Some(a),Some(b))=(a,b){
