@@ -2906,3 +2906,140 @@ fit/OT, manifold/Guided ReSTIR and wave tracing remain actual
 paper producer work, not discharged by these finite controls.
 D4 matched-fidelity resident Vulkan remains unexecuted.
 No SLR, CI, Lean or master merge.
+
+
+## D6c: dispersive 2D surface and bounded detector triangles (2026-12-10)
+
+Implemented in existing owners; no independent renderer or Fourier
+engine. Native coarse_flow.rs eb9f0587 adds DispersiveSurface with
+classical finite-depth inviscid linear gravity-capillary dispersion
+omega²=(g k + sigma/rho k³)tanh(k H), nonzero integer wavevectors on
+periodic square, analytic travelling mode time addresses. SI depth,
+spacing, amplitude and surface tension/rho; explicit integer length
+unit for rounded nodal heights, amplitude/steepness and Nyquist caps.
+Classical sources: Cambridge DAMTP Mathematical Tripos II capillary
+gravity waves (https://www.damtp.cam.ac.uk/user/hinch/teaching/D24c.pdf);
+UT Austin Capillary Waves
+https://farside.ph.utexas.edu/teaching/315/Waves/node87.html .
+Selected-mode floating synthesis O(n² M), no rigorous transcendental,
+FFT, nonlinear or time/space continuum error certificate. Exact
+quantized planar mesh is a separate optical input; do not promote the
+smooth-mode model to its reconstruction. Modal phase remains the seam
+for original Bishop phase bounds and CORE selected FFT (not yet wired).
+
+Native caustic_chart/plane.rs 6bea96cd, exposed acbda9b2, extends
+Snell/Fresnel on periodic triangular facets, vertical uniform incident
+light through one lossless interface a/b<1, horizontal absorbing
+detector. Source flux one per equal-area triangle. For d=dx and
+g=(height differences in x,y), R²=b²d²+(b²-a²)||g||²,
+horizontal/downward direction is g*(R-ad)/(dR+a||g||²).
+Use existing integer root bracket and Fresnel reflectance enclosure;
+independent facet endpoints preserve discontinuous normals. Height
+cap dx/4 implies each slope <=1/2, global Lipschitz <=sqrt(1/2);
+transmitted horizontal/downward slope norm <= surface gradient norm,
+so no second interface crossing under periodic continuation. One
+illuminated period; finite detector may omit escaped flux. No other
+objects, absorption, wavelength dispersion, coherent or wave model.
+Flux-to-irradiance normalization by actual detector area relative
+to source triangle area is explicit in diagnostic; not radiance/CIE.
+
+Critical distinction: on one planar facet gradient p is constant and
+ray map is x+(H+h)c p with c>=0. Jacobian I+c p p^T has
+determinant 1+c||p||²>=1. No internal planar fold for this law;
+neighboring facets overlap due to changing normals. For the smooth
+ideal graph at stationary points (p=0), exact Snell map derivative
+I+(H+h)(1-a/b) Hessian(h). For h=A cos(kx)+B cos(ky+phase),
+A=220um, B=180um, H=.8m, period .036m, a/b=.75, determinant signs
+are opposite at simultaneous maximum and x-minimum/y-maximum.
+Rational 3.14<pi<3.15 inequalities checked: both diagonal entries
+negative at maximum; first positive, second negative at mixed
+stationary point. By continuity a critical point exists on the
+smooth chart. This does NOT establish fold transversality/cusp type,
+uniform smooth-to-mesh flux error or wave diffraction validity.
+Formal source 6ab93962 PlanarFacetJacobian in existing Snell owner:
+rank-one determinant, root ratio cross-product, barycentric endpoint
+defect. ad595b5b ModalEnergyAlgebra in existing coarse dynamics:
+rotation norm identity. Unit-circle, real derivative, interval and
+machine correspondence and generic critical type remain separate.
+No kernel acceptance.
+
+Detector rectangle pullback operates in complete source triangle
+coordinates, with 4 equal-area dyadic children. Vertex error shared
+under barycentric interpolation; full inclusion/exclusion and
+unresolved area upper bound. No division by projected determinant
+or loss of collapsed source measure. Half-open bounds explicitly
+handle constant-coordinate and nonconstant affine extrema. Depth
+<=10; output denominator Q20 times 4^depth. Independent exact
+rational polygon clipping in SOURCE parameter coordinates is oracle;
+native uses bounded subdivision, not exact polygon intersection.
+Next numerical optimization: checked rational clipping of eroded/
+dilated source halfspaces with dyadic fallback, charge both. Avoid
+yet another representation or sampling-only approximation.
+
+PlaneDetector owns time, physical mode owner, nodal geometry, facet
+enclosures, fixed detector edges and retained endpoint sums. Old/new
+support and incident-square dependency cover stage full update before
+publication. Explicit owner/generation predecessor PlaneView copies
+only changed bins. Original first implementation re-evaluated old
+subdivision contributions; 471f1bfc retains per-facet nonzero-upper
+bin terms and reads them for endpoint subtraction, evaluates only
+NEW changed facets. Limits 2,000,000 resident terms, read/facet/node
+budgets (each separately bounded), semantic refusal leaves state
+unchanged. Staged memory can include both new and old term rows;
+record actual bytes separately. Dense selected-mode grid and changed
+sample discovery still O(n² M+n²), candidate facet visits and root
+brackets charged even when facet enclosure unchanged; support
+binary searches O(log m_x+log m_y) per facet, I new incidences,
+V dyadic subdivision nodes, R retained old term reads, B touched
+bins with ordered-map operations O((I+R) log B) plus output changes.
+No general global-wave speedup, no claim all edits sparse.
+Initial setup O(n² M+n² log m+V_cold+m_x m_y) with separate
+retained terms and presentation; depth worst-case 4^depth per
+incidence. Cache rows remove old repeated acquisition but cost memory.
+
+Independent exact model d6baec7c
+[native/tests/plane_water_reference.py](native/tests/plane_water_reference.py)
+blob 2671a7f775c0b09944023345d97bd5960b687c64: 2611 counted checks
+(500 exact Fraction source polygon bounds for perturbed/possibly
+degenerate maps, 2100 55-digit independent vector-optics endpoint
+and Fresnel checks, five warm/cold integer frame comparisons, one
+symbolic determinant and five rational smooth criticality/steepness
+sign checks). Model reference also checks all untouched facets.
+Revised retained cache warm nodes 55,069 vs cold 70,813 after
+initialization over four moving and one static transition; 1,689
+old retained term reads, final 500 retained terms; counts not
+timings, static cold included in comparison. Original uncached
+warm was 107,114 nodes and more expensive than cold. Count all
+memory, candidate scans and physical synthesis separately.
+Viewed [visual reference](native/tests/plane_water.svg) d33828f3
+blob 864c49e502238c66398e54bf72e750967a277246, generator 58c166a1
+blob 69b03a7cb984ba298a83455b504a9b5f6d7df599; generated locally,
+inspected, revised display scale and re-viewed, both blobs exact
+matches. 18x18 surface over 36x36mm, detector 52x52 1mm squares,
+one period, depth 5; t=0 and .025s peak lower irradiance
+16.565 and 31.538 times flat incident irradiance, midpoints
+18.834 and 35.715. Width visual separate with declared display
+curve; grid artifacts and finite aperture/crop explicit, no smooth
+physical validation. Native example df15c92c writes diagnostic
+admitted/preview/width images, warm/cold and static replay, stage
+counts and timings when run. No native Rust/Agda/Lean compilation,
+GPU, CI or SLR changes. No new postulates. Original eight-paper
+attribution and remaining paper-algorithm scope unchanged.
+
+Next controlling welds (do not defer D0/D1):
+D2/D3: shared region geometry and actual observer/Frame delta,
+multi-band flux-to-radiance calibration and CIE; no dense
+frame reconstruction for sparse patches. D5/D6c: reduce excessive
+triangle boundary work via exact clipped parameter area and
+coarse-to-fine shared region tree; normal/curvature interpolation
+error, smooth map enclosure, fold/cusp derivative tests and
+wave transition; finite-aperture and extended source support.
+D6a/b: actual NS369 finite Galerkin pressure/advection, adaptive
+space-time flux and particle/grid coupling, nonlinear/dissipative
+error. Replace selected floating mode proposal with original
+Bishop/CORE phase/FFT producer and retain mode/geometry error,
+measure selection versus dense FFT. Linear dispersive control
+does not solve those. D4 still target native Vulkan after first
+room image and matched fidelity. Do not confuse optical wavelength
+with fluid spatial wavenumber. This round advances finite physical
+and detector kernel, not a full-paper implementation or Clay proof.
