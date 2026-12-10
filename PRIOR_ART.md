@@ -239,3 +239,17 @@ safe physical fields and common spectral admission; no invention
 of the underlying rendering equation or cube mapping. The finite
 sampled NumPy visual reference is a diagnostic implementation using
 bundled CIE point samples, not a certified renderer or new optical law.
+
+
+### Reverse dependency and persistent regional camera receipts
+
+Reverse incidence, event-driven incremental dataflow/worklists,
+hierarchical visibility and conservative bounding-volume subtree
+exclusion are established algorithmic methods. Local integration
+combines active physical cut ownership, changed-hull notifications,
+same-witness colour reuse and old/new blocker exclusion under the
+original exact observer. No novelty claim for inverse indexes,
+dirty propagation, binary subdivision or sparse scene updates in
+general. Existing hierarchical radiosity and virtual geometry
+attribution retained. Synthetic discovery counts do not establish
+physical-scene or matched-fidelity runtime optimality.
