@@ -3354,3 +3354,179 @@ D4 RX580 Vulkan matched fidelity/time/memory including discovery
 and physical work. No native/Agda/Lean compilers here, no CI,
 GPU, SLR or master changes, no subagents available. Standards
 remain design requirements, not audited compliance.
+
+
+## D2/D3/D6c — shared source/demand cut, regular lattice and selective precision
+
+Native batch.rs ab74dbb2/71e2e9d0/c00f77d2/51af2da2 adds a
+resumable dual-tree traversal over the ORIGINAL source hierarchy
+and a balanced median demand tree. Classical dual-tree context:
+Ryan Curtin, William March, Parikshit Ram, David Anderson,
+Alexander Gray, Charles Isbell, Tree-Independent Dual-Tree
+Algorithms, ICML 2013, PMLR 28(3), 1435–1443,
+https://proceedings.mlr.press/v28/curtin13.html .
+No copied implementation or novelty claim for dual-tree pruning,
+median selection, range search, or priority heaps.
+
+Each pending (source node, demand node) contributes [0,U] to
+EACH descendant demand, where U is the complete source transmission
+upper times the integration denominator. Source split partitions
+that upper among source children. Demand split transfers the
+same upper to exactly one descendant path per demand; observations
+are not summed together. Disjoint projected hull rejects a whole
+pair; source hull contained in every demand (common intersection)
+settles the summed interval; terminal pair uses original checked
+clipping/dyadic fallback. Lazy ancestry sums avoid copying every
+descendant at each pair. Positive lower increases and upper
+decreases for every demand; completed result matches independent
+regional acquisition. Heap priority is U times demand count
+(coarse mass-driven, NOT a calibrated pixel-admission optimal
+scheduler). Snapshot explicitly materializes all demand intervals,
+2U-1 nodes; no free sublinear snapshot claim. Owner/generation
+and denominator checked; stale continuation refused, including
+same-time new generation. Failed terminal integration leaves
+that pair intact; earlier completed private steps remain valid,
+but no partial camera publication. Peak pending cap 2,000,000.
+Build uses median selection, O(U log U) build visits with selection
+comparisons separately charged; pair work O(P log H) heap plus
+terminal integration, H peak frontier, worst-case product of
+source/demand tree sizes. Build, integration and snapshot counts
+are separate, not hard wall-clock/memory qualification.
+
+Independent [batch reference](native/tests/plane_batch_reference.py)
+1f032ff2, blob 39129e73368ce722cdd41334c5d5cd66090f9d01,
+27,444 counted checks (including repeated completed snapshots):
+30 randomized fixtures with arbitrary overlapping/duplicate
+rectangles and complete cover, exact nested integer intervals and
+completed equality; three camera frames and monotone single-code
+numerical-reference statuses. Focused 676 demands: 6,709 shared
+pairs vs10,500 independent region visits; 98,330 terminal
+integration steps both, 7,088 demand build visits, peak 2,299
+pending pairs, explicit snapshots 1,351 nodes each. Defocused
+884 demands: 7,024 vs10,708 region visits, same98,330 integration;
+moving 884: 6,812 vs12,498, same98,164 integration. Demand build,
+heap and snapshot overhead can offset shared traversal savings.
+This is why complete regular-grid acquisition uses a DIFFERENT
+lower-overhead lattice traversal; not a second physical solver.
+
+Regular lattice path (51af2da2, 26209f6a) indexes actual demanded
+keys by Euclidean residues mod pitch, row, and column. One
+source walk per distinct residue; source hull yields inclusive
+integer candidate spans, half-open detector membership, coarse
+existence check only, enumerate actual selected keys at leaves.
+Entire source node inside one footprint settles summarized mass;
+other cells in same lattice disjoint. Different residue groups
+are independent observations, not additive physical measures.
+Supports sparse holes and translated grids; no scan of absent
+cells. Complexity O(U log U) ordered index build plus O(G N)
+worst-case source node visits, actual row/key visits with ordered
+lookup cost, terminal integration; G distinct residues, N source
+nodes, U keys. No general sublinear full-frame claim.
+Focused: 415 source nodes,748 rows,1405 key visits,676 index
+links vs10,500 independent region visits; equal98,330 terminal
+integration. Defocus same counts except884 index links and
+10,708 independent visits. Moving:415 nodes,747 rows,1425 keys,
+884 links vs12,498 independent visits, same98,164 integration.
+25.3x is region visits only, NOT total runtime or equivalent
+operation reduction. Source sampling, index and layout build,
+integer/GCD cost, colour and output all charged separately.
+
+Camera 0be433f9/37582f7e: original CausticCamera::new now uses
+lattice for complete multi-key requests, scalar for one key;
+sync, relens and recamera batch only dirty/missing demands.
+new_progressive/refine use retained BatchPull on fixed source
+epoch, preserve previously admitted colour, refresh only unresolved
+dependent pixels with narrowed flux; snapshot still scans full
+demand cut and reverse dependencies. Complete cut required before
+source/lens/camera/smooth changes; stale source requires checkpoint.
+Camera work includes source pair, build/selection, snapshot,
+lattice nodes/rows/keys/index links, peak queue, reprojected
+facets, dependency and actual Frame writes. Initial progressive
+construction still materializes primary Frame and dense layout.
+
+IlluminationAdmission reports positive lower flux, possible
+positive but zero lower, and zero upper (proven dark), with
+separate admitted counts. This is incoming irradiance support,
+not calibrated luminance or an independent visibility proof.
+Independent reference at projection64, depth8:
+focused384/400=96.0% confirmed illuminated,276 dark admitted;
+defocused544/560=97.14%,116 dark; moving493/500=98.6%,176 dark.
+No uncertain support after complete acquisition in these fixtures.
+At progressive focused checkpoints128/1152/5248/6709 pairs,
+positive admitted/positive=0/0,0/0,32/224,384/400; uncertain
+676/524/197/0; dark0/152/255/276. Do not use 0/0 as success.
+[Viewed SVG](native/tests/plane_batch.svg) 09a9bfce,
+blob 328d30587df66f6bc09916d8495f8f2e3836424f exact local match.
+Generated, viewed and revised horizontal-run representation,
+then viewed again; not native output.
+
+Selective arithmetic refinement (26209f6a/37582f7e):
+observe_lattice_at uses retained coarse hulls as complete
+physical support, reprojects only opened terminal facets from
+the SAME retained heights at a finer multiple of base projection
+scale <=1024, caches each fine facet once per call across keys.
+Fresnel, source measure, denominator and physical mesh unchanged.
+Coarse exclusion/inclusion still sound even when fine hull
+overextends; intersect old/new per-demand intervals. Camera
+refine_precision selects only keys of unresolved pixels,
+retains meets as same-epoch overlay; already admitted pixels
+unchanged. Explicit restore_precision before source sync, lens/
+camera moves or smooth qualification; restoration uses affected
+reverse incidence only. No stale fine geometry reuse or claim
+fine overlay survives physical revisions. No automatic precision
+schedule or certified smooth physical error reduction. Both
+progressive snapshot and precision demand selection still scan
+dense demand/pixel lists. Fine facet cache is per acquisition,
+not yet retained across passes or generations.
+
+Independent [lattice/precision reference and visual generator]
+(native/tests/plane_lattice_reference.py) d671300d, blob
+2b5bf34f0cc79837bfb9f1c4f7c77dd4374b6189 exact local match.
+8,784 counted checks:4,532 exact lattice/scalar comparisons
+(2,088 sparse translated randomized, 2,444 camera),196 nonempty
+same-source coarse/local/global-fine interval intersections,
+4,056 single-code monotonic status controls. At precision256,
+focused16 selected demands,120/648 distinct reprojected facets,
+4,476 integration steps,392/400 illuminated admitted (98%).
+1024:8 demands,96 facets,3,550 integration steps, no additional
+admission. Defocus256:68 demands,346 facets,14,282 steps,
+550/560;1024:44 demands,252 facets,10,124 steps,551/560.
+Moving256:35 demands,190 facets,7,304 steps,495/500;1024:25
+demands,138 facets,5,170 steps,495/500. Same 648 physical
+facets; counts exclude layout/row/colour and actual runtime.
+Further precision escalation not justified on plateau; remaining
+quantization, Fresnel width, mass rounding and display boundary
+diagnosis needed before additional numerical work. No claim
+that the residual pixels necessarily require physical mesh refinement.
+
+Agda bf136982 original TrajectoryProjectionCausticExact.
+SharedPairCutAlgebra source-written rational parent-upper split,
+demand ancestry, weighted replacement, lattice scaling and
+constructive Nat endpoint monotonicity. No new postulates;
+full tree coverage/half-open lattice/machine correspondence
+and kernel acceptance remain outstanding. Native example
+9c1a0205 progressive stages, exact completed/lattice comparison,
+selected precision passes and restore, then focus/shift/moving/
+static cold replay with positive/uncertain/dark metrics, source/
+camera/receiver timings on actual execution. Rust tests
+source-written for batch nesting, stale revision, sparse lattice,
+frame convergence and precision restoration. Native Rust and
+Agda/Lean unavailable here; local independent Python checks
+only, no CI/GPU/SLR/master changes or subagents.
+
+### Controlling next delivery
+
+D0/D1 execute native room and this progressive camera example.
+D2 illuminated-only numerical-reference threshold exceeded
+on restricted quantized water fixture, NOT native acceptance.
+D3 native matched cold/warm/precision restore, source/lattice/
+snapshot/output timings, bytes and peak queue required. Improve
+progressive scheduling by actual unresolved demand, avoid dense
+snapshots and retain authenticated local arithmetic precision
+across edits; original owner/epoch constraints preserved.
+D5/D6c authenticate local Bishop/CORE phase, height and curvature,
+same-source adaptive mesh with conservative area/flux, continuous
+aperture/general occlusion/spectral path and measured radiometry.
+D6a/b NS369 actual nonlinear pressure/advection and conservative
+adaptive dynamics remain open; D4 RX580 Vulkan matched fidelity
+after native gate. Previous eight-paper attribution retained.
