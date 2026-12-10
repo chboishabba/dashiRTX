@@ -229,3 +229,21 @@ incident irradiance, diagnostic only, not CIE or a native camera.
 committed and hash-verified. The reference uses exact quantized planar
 surface optics and a floating linear gravity-capillary mode proposal;
 no certified smooth fluid solution. First room D0/D1 remains immediate.
+
+
+### Checked clipping and source-only endpoint acquisition
+
+See [controlling roadmap](../RTX_P0_ROADMAP.md), D6c checked
+clipping/369 endpoint pull. PlaneDetector default uses checked
+rational source-polygon clipping with conservative dyadic fallback;
+new_with_method exposes the previous dyadic comparator.
+new_selected avoids constructing dense detector-bin rows;
+observe_rect consumes retained source-region summaries.
+conditional_smooth_error and observe_smooth_rect require explicit
+same-revision physical evidence, not a certificate of floating
+modal samples. [Clipping control](tests/plane_clip_reference.py),
+[regional control](tests/plane_region_reference.py) and
+[viewed affine visual](tests/plane_clip.svg) with
+[generator](tests/plane_clip_visual.py) were executed locally.
+Native regressions remain unexecuted. Original native room gate
+and optical-to-camera frame integration remain outstanding.
