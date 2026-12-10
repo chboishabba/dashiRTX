@@ -541,9 +541,9 @@ impl SnellFacet{
 pub struct WaterDetector{
     surface:crate::coarse_flow::LinearSurface,dx:i64,a:i64,b:i64,
     facets:Vec<SnellFacet>,edges:Vec<i128>,masses:Vec<[u128;2]>,
-    owner:u64,generation:u64,
+    owner:u64,generation:u64,last_patch:Option<WaterPatch>,
 }
-#[derive(Debug,PartialEq,Eq)]
+#[derive(Clone,Debug,PartialEq,Eq)]
 pub struct WaterPatch{
     pub owner:u64,pub parent:u64,pub generation:u64,
     pub changes:Vec<(usize,[u128;2])>,
@@ -579,7 +579,7 @@ impl WaterDetector{
         }
         let owner=crate::NEXT_OWNER.fetch_update(std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,|x|x.checked_add(1)).map_err(|_|"water owner range")?;
-        Ok((Self{surface,dx,a,b,facets,edges,masses,owner,generation:0},work))
+        Ok((Self{surface,dx,a,b,facets,edges,masses,owner,generation:0,last_patch:None},work))
     }
     pub fn masses(&self)->&[[u128;2]]{&self.masses}
     pub fn surface(&self)->&crate::coarse_flow::LinearSurface{&self.surface}
@@ -631,10 +631,32 @@ impl WaterDetector{
         for (j,f) in next{self.facets[j]=f;}
         for &(i,v) in &changes{self.masses[i]=v;}
         self.surface.advance(steps);self.generation=generation;
-        Ok(WaterPatch{owner:self.owner,parent,generation,changes,physical_samples:n,
-            changed_heights:edits.len(),facets,incidences:work,touched_bins})
+        let patch=WaterPatch{owner:self.owner,parent,generation,changes,physical_samples:n,
+            changed_heights:edits.len(),facets,incidences:work,touched_bins};
+        self.last_patch=Some(patch.clone()); // charge this changed-bin copy separately
+        Ok(patch)
     }
     pub fn owner(&self)->u64{self.owner}
+}
+
+/// Trusted detector receiver, following Frame/ResidentView's owner and
+/// immediate-predecessor rule. Reads the producer-owned patch, not an
+/// untrusted caller-supplied sparse mask. No full equality check on apply.
+#[derive(Debug)]
+pub struct WaterView{owner:u64,generation:u64,masses:Vec<[u128;2]>}
+impl WaterView{
+    pub fn checkpoint(d:&WaterDetector)->Self{
+        Self{owner:d.owner,generation:d.generation,masses:d.masses.clone()}
+    }
+    pub fn masses(&self)->&[[u128;2]]{&self.masses}
+    pub fn apply(&mut self,d:&WaterDetector)->R<usize>{
+        let p=d.last_patch.as_ref().ok_or("water patch absent")?;
+        if self.owner!=d.owner||p.owner!=d.owner||p.parent!=self.generation||
+            self.generation.checked_add(1)!=Some(p.generation)||p.generation!=d.generation||
+            self.masses.len()!=d.masses.len(){return Err("water view checkpoint required")}
+        for &(i,v) in &p.changes{self.masses[i]=v;}
+        self.generation=p.generation;Ok(p.changes.len())
+    }
 }
 #[cfg(test)]
 mod physical_water_tests{
@@ -649,12 +671,17 @@ mod physical_water_tests{
         let edges=(-10..=70).map(|j|j*10).collect::<Vec<i128>>();
         let (mut d,_)=WaterDetector::new(s.clone(),100,3,4,edges.clone(),10000).unwrap();
         let before=d.masses().to_vec();let inv=s.invariants();
+        let mut view=WaterView::checkpoint(&d);
         assert!(d.step(1,0).is_err());
         assert_eq!(d.generation(),0);assert_eq!(d.masses(),before.as_slice());
         let patch=d.step(1,10000).unwrap();
         let mut shifted=s;shifted.advance(1);
         let (cold,_)=WaterDetector::new(shifted,100,3,4,edges,10000).unwrap();
         assert_eq!(d.masses(),cold.masses());
+        assert!(view.apply(&cold).is_err());
+        assert_eq!(view.apply(&d).unwrap(),patch.changes.len());
+        assert_eq!(view.masses(),cold.masses());
+        assert!(view.apply(&d).is_err());
         let mut replay=before;
         for (j,v) in patch.changes{replay[j]=v;}
         assert_eq!(replay.as_slice(),cold.masses());assert_eq!(d.surface().invariants(),inv);
