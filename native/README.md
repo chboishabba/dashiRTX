@@ -247,3 +247,23 @@ modal samples. [Clipping control](tests/plane_clip_reference.py),
 [generator](tests/plane_clip_visual.py) were executed locally.
 Native regressions remain unexecuted. Original native room gate
 and optical-to-camera frame integration remain outstanding.
+
+
+### Camera-conditioned caustic demonstration
+
+See [roadmap](../RTX_P0_ROADMAP.md), D2/D3/D6c camera weld.
+Source-only PlaneDetector, finite sampled thin lens, exact
+integer receiver footprints, original Frame/ResidentView and
+bundled CIE display admission. Native example (not executed here):
+
+    cargo run --release --manifest-path native/Cargo.toml --example caustic_camera_demo -- caustic_camera_demo
+
+Outputs colour and admission PPM for focused, defocused,
+principal-shifted, moving and static states; prints separate
+source, camera, acquisition and receiver-copy work. Unknown
+is magenta, not an admitted physical colour.
+[Exact reference](tests/plane_camera_reference.py),
+[visual generator](tests/plane_camera_visual.py) and
+[viewed reference](tests/plane_camera.svg) are committed.
+Projection scale64 improves numerical reference admission;
+not certified smooth fluid or native qualification.
