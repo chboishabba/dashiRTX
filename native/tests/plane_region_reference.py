@@ -127,5 +127,4 @@ def run():
     assert S.expand((u*(x+a)+v*(y+b))-(u*x+v*y)-(u*a+v*b))==0
     print('symbolic weighted residual check passed')
 
-
 if __name__=='__main__':run()
