@@ -208,3 +208,19 @@ mixed spectral admission. Independent per-pair solid-angle bounds
 are not a proof of combined physical conservation without first-hit
 visibility. No novelty claim for positive fixed points or
 hierarchical radiosity, and no native performance claim.
+
+
+### Weighted positive scene contraction and signed revisions
+
+Positive diagonal scaling, weighted sup norms, the Collatz–Wielandt
+upper bound for nonnegative matrices (Perron–Frobenius theory),
+Neumann resolvent positivity and fixed-point perturbation identities
+are classical operator/matrix analysis. The bounded candidate
+w <- 1+A w is a truncated positive Neumann construction, not a
+new eigenvalue theorem. The local contribution is the checked Q40
+certificate on the existing complete geometric interaction forest,
+same-new-witness signed revision transport, and bounded upstream
+refinement in the original mixed spectral observer. The four-hop
+influence is an acquisition heuristic, not an adjoint error estimate
+or optimality result. Existing hierarchical radiosity attribution
+and explicit native/continuum acceptance boundaries are retained.
