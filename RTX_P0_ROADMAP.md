@@ -2616,3 +2616,158 @@ bind HeightRayChart to existing source summary, stable world
 surface IDs, physical refraction receipt and detector reverse
 incidence, not another generic model. Formal pullback and
 shared-face proof remain unexecuted; native and Agda not accepted.
+
+
+## Paper cross-pollination: paired optical fibres, regional waves and conservative space-time transfer — 2026-12-10
+
+Continuation of D2/D3/D5/D6. Read Zhou et al. and Sun et al. full
+HTML method sections, Steinberg/Pharr publisher weak-local path
+integral and beam sections, and the accessible author/publisher
+descriptions of Hong et al., Kern et al., Cirrus, PF-FLIP and
+adaptive VPM. Full method/implementation audit of the latter five
+is not complete. These are attributed finite extensions, not
+claims of reproducing eight complete algorithms. No donor code
+copied. Preserve original geometry, proof and source authority.
+
+| Original paper (authors retain authorship) | Adopted finite seam | Still unpaid |
+| --- | --- | --- |
+| Zhou, Sun, Deng, Zhang, Computational Caustic Design for Surface Light Source, TVCG 2026, [DOI](https://doi.org/10.1109/TVCG.2025.3633081), arXiv:2511.09361v2 | nonnegative segment flux, weighted pullback and weighted revision | fit actual extended emitter, differentiable flux, boundary constraints, optical law and lens normal integrability |
+| Sun, Deng, Zhang, Double-Freeform Lens Design for Angular-Spatial Control of Light Fields, 2026, [arXiv:2604.00831](https://arxiv.org/abs/2604.00831) | same-source dual-plane measurement; exact marginal insufficiency counterexample | paired OT construction, actual double surface Snell paths, incident mass and geometric barrier |
+| Steinberg, Pharr, Wave Tracing: Generalizing The Path Integral To Wave Optics, CGF 2026, [DOI](https://doi.org/10.1111/cgf.70322) | exact one-axis covariance shear and signed coherent power | actual Gaussian/Wigner mode measure, elliptical cones, weak-local regime and omitted-tail bounds, footprint scattering and polarized propagation |
+| Hong, Duan, Wang, Yuksel, Zeltner, Lin, Sample Space Partitioning and Spatiotemporal Resampling for Specular Manifold Sampling, SIGGRAPH Asia 2025, [DOI](https://doi.org/10.1145/3757377.3763927) | retained proposal + positive exploration support in existing finite reservoir | actual tile-constrained Newton manifold walk, Bernoulli/MIS/UCW laws and root coverage |
+| Kern, Brüll, Kastning, Grosch, Guided ReSTIR FG+, EGSR 2026, [DOI](https://doi.org/10.2312/SR20261001) | same conditional reservoir seam and old/new detector support | photon path backprojection, random replay, temporal/spatial shift density and visibility, many-light candidate discovery |
+| Wang, Feng, Li, Zhu, Cirrus, TOG 2025, [DOI](https://doi.org/10.1145/3731190) | affine map composition/delta algebra, same-measure deposition, temporal flux register | actual hybrid coarse grid long-range and fine particle long/short map/gradient transport, impulse recovery, pressure and interpolation |
+| Braun, Bender, Thuerey, Adaptive Phase-Field-FLIP, TOG 2025, [DOI](https://doi.org/10.1145/3730854) | consistent signed momentum/mass deposition and reflux | actual two-phase mass/momentum law, phase-field and density contrast pressure solver, adaptive FLIP transfers |
+| Balty, Duponcheel, Chatelain, adaptive multiresolution VPM, CMAME 2026, [DOI](https://doi.org/10.1016/j.cma.2025.118638) | conservative transfer and temporal interface balance | actual wavelet indicators, vortex moments, particle split/coarsening, boundary-aware elliptic solve and convergence |
+
+### Implemented in the original owners, not a new architecture
+
+Native caustic_chart.rs 640a9b76: HeightRayChart::new_weighted adds
+nonnegative fixed segment flux, both branches/atoms preserved.
+Mass and local edit receipts use the same weights. joint_mass
+intersects two source-parameter preimages on the SAME segment
+with a second paraxial gain; outward endpoint rounding preserves
+bounds. Not independent detector marginal multiplication.
+Agda AsphericCausticManipulationExact.PairedDetectorFlux
+2f550049 proves marginal partition and explicit nonfactorability:
+two equal-flux parallel vs crossing rays have identical first and
+second marginal mass, distinct joint low-low mass. Source atlas
+3c320831 registers Sun et al. alongside original Zhou reference.
+The source-parameter intersection also applies to aperture,
+two-view and temporal ray demands; do not identify shared source
+coordinates by numerical equality alone across different owners.
+
+Native caustic_chart.rs ec26d7a5/4de4fb6a/f505a56f: HeightDetector
+owns chart, validated immutable detector partition, scale and
+retained outward mass endpoints. Cold build is O(S*m) segment
+evaluations for S segments and m bins, with explicit reservation.
+One height edit affects <=2 projected nodes and <=4 segments.
+Old/new projected support maps by binary search to <=8 index
+ranges, merge/count union BEFORE allocating bin list; refuse if
+over budget. For k affected bins discovery O(log m+k) at fixed
+stencil and bounded number of ranges, update O(k) segment work
+(no full partition scan or scene clone); public standalone
+affected_bins still charges partition validation. Stage endpoint
+replacement and restore old geometry on refusal; changed mass
+intervals emitted as sparse parent/generation patch. Cold output
+and actual rendered image still separate. Conservative closed
+support can reopen one extra bin. Full support can be global;
+current chart only paraxial and fixed weights. Joint observation
+still scans all segments and no dual-plane resident delta.
+Owner identity across detector instances and existing Frame/
+ResidentView/CIE patch integration remain open. Generation alone
+is not a globally unique owner. No native execution.
+
+Native wave_chart.rs d3300f76: BeamMoments on one transverse
+coordinate (x,c,k) transforms under x'=x+t*kcoord:
+x'=x+2tc+t²k, c'=c+tk, k'=k for covariance entries. Preserve
+determinant xk-c² and compose under t addition. This is classical
+symplectic shear algebra, not an implementation of Steinberg/
+Pharr's weakly-local approximation. Explicit integer range and
+PSD admission; physical uncertainty relation, units and
+multidimensional covariance/scattering remain separate.
+Wave::power_delta computes 2 Re(conj(A)*dA)+|dA|² in the existing
+coherent mode. Agda ShiftDiscreteWaveStep.RegionalMomentAlgebra
+4df85657 supplies rational ring proofs of determinant preservation,
+composition, and signed power; source e52ea9e9. Classical identities,
+not novel claims. Need physical phase and normalization from Bishop
+and CORE FFT owners, not another Fourier implementation.
+
+Native restir_lod.rs 38ebce30: Reservoir::guided adds nonzero
+exploration floor to current target plus retained prior on the
+same enumerated candidates, then uses original conditional estimator.
+All correction factors and current integrands must be fresh;
+uniform ticket law, actual support coverage and geometric shifts
+remain external. Proposal has no authority over omitted paths or
+certified bounds. Agda RTXReSTIRLodExact.guidedExpectation 12f07420
+reuses conditionalExpectation: if complete corrected sums agree,
+expected estimates agree for different candidate proposals.
+Sources c16b82af. No proof of global GRIS, temporal independence,
+variance improvement or physical unbiased rendering.
+
+Native coarse_flow.rs 960cad1f: TimeRegister accumulates actual
+shared fine boundary flux across integer substeps; synchronize
+uses existing boundary_step. reflux replaces provisional old
+integrated flux by new shared fine flux with signed corrections.
+subcycle executes ALL fine scalar cells and reports both fine
+cell and coarse boundary counts; no adaptive speed claim.
+Native c9f0976e: deposit uses one common denominator and a
+partition of nonnegative supplied stencil weights; transports
+mass and all signed momentum components without child rounding.
+Conserved output numerator is den times original units; charge
+dense output and all stencil visits. No automatic stencil
+producer, pressure, energy conservation or physical FLIP/NS
+claim. Agda CoarseDynamicsCommutatorExact.TemporalFluxComposition
+6e83e22e supplies rational ring proofs for consecutive flux balance,
+reflux, affine flow-map composition/delta, and weight distributivity.
+Sources 9abd70d3. Reuse actual 369 signed/ordered faces and original
+NS Galerkin owners; no continuum Clay claim. Time steps, density,
+boundary and trajectory map semantics need independent checks.
+
+### Independent verification
+
+Local Python/SymPy run native/tests/rtx_paper_crosspollination_reference.py
+09dc16d3, exact blob 52b5c50db4295a9525547daf25b7cbd233a5da08
+verified: 11,803 checks (1000 weighted joint bounds, 9000 old/new
+support-bin checks, 800 temporal/reflux checks, 500 deposition,
+500 conditional estimator identities, 3 symbolic covariance and
+power checks). These are exact finite controls, not native
+execution. New HeightDetector rollback/cold comparison regressions
+source-written; local model checks support, not the complete Rust
+transaction. No compilers available, no CI, GPU, SLR or Lean edits.
+No native timings or measured visual claim. No new postulates.
+
+### Remaining exact welds, priority order
+
+D0/D1 retain immediate first native room and actual image.
+D2a/b join screen/world candidates, paired physical footprints,
+source calibration and complete observer residual. D2c finite
+aperture/dual-plane paired support and bokeh. D3 weld HeightDetector
+patch to original optical field -> CIE -> Frame/ResidentView,
+stable owner IDs and old/new support; measure actual changed writes.
+D5a/b use Sun/Zhou original surface optimizer equations as the
+physical producer (flux fit, normal integrability, two-plane OT,
+actual Snell ray residual, visibility); retain complete branches.
+Use Hong/Kern guidance to order acquisition, never replace a
+complete bound with sampled estimates. Use Steinberg/Pharr
+region/beam construction and actual weak-local scattering law
+with explicit coherence and discarded-tail residual; compare
+dense wave and physical caustic references; cache phase/FFT.
+D6a/b/c weld Cirrus hybrid flow maps and PF-FLIP conservative
+deposition / adaptive pressure to original 369/Galerkin and
+VPM multiresolution detail; actual divergence/pressure/energy,
+map Jacobian and temporal consistency first. Derive coupled
+height/normals and true optical ray map from that physical state,
+then resident detector and frame deltas. No physics pruning on
+camera visibility alone. D4 actual Vulkan on target and matched
+fidelity/coverage cost retained. Report discovery, setup, state,
+reopened support, stencil/beam/FFT work, and presentation separately.
+
+Sources retain authorship, original theorem assumptions and actual
+publication status. All finite algebra, source-attributed donor
+extensions and local implementations distinguished. Existing
+formal source registry extended in its original modules. Not a
+complete paper formalization, no claims of independent proof or
+publication of donor theorems. Cross-pollination remains in
+specialist branch; do not merge wholesale into master or claim
+verified kernel acceptance.
