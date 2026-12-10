@@ -1,0 +1,228 @@
+//! Two-dimensional continuation of the original bounded caustic owner.
+//! Classical planar Snell/Fresnel, source-domain triangle integration.
+//! A smooth-wave sample is a proposal; only its quantized planar mesh
+//! has the geometric enclosure below. No wave/continuum certification.
+use super::{R,SNELL_Q,sqrt_bracket,ceil_div,reflect_bounds};
+use crate::coarse_flow::DispersiveSurface;
+use std::collections::{BTreeMap,BTreeSet};
+type Point=[i128;2];
+type Triangle=[Point;3];
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Facet{p:Triangle,e:i128,t:[u128;2]}
+fn vertices(n:usize,id:usize)->[[usize;2];3]{
+    let x=(id/2)%n;let y=(id/2)/n;
+    if id%2==0{[[x,y],[x+1,y],[x,y+1]]}
+    else{[[x+1,y+1],[x,y+1],[x+1,y]]}
+}
+impl Facet{
+    fn new(n:usize,id:usize,dx:i64,depth:i64,heights:&[i64],a:i64,b:i64)->R<Self>{
+        if a<=0||a>=b||b>16{return Err("plane indices")}
+        let v=vertices(n,id);
+        let h=v.map(|[x,y]|heights[(y%n)*n+x%n]);
+        if h.iter().any(|z|z.unsigned_abs()>(dx/4) as u64||
+            z.unsigned_abs()>(depth/10) as u64){return Err("plane slope regime")}
+        let sign=if id%2==0{1}else{-1};
+        let g=[i128::from(sign*(h[1]-h[0])),i128::from(sign*(h[2]-h[0]))];
+        let (d,a,b)=(i128::from(dx),i128::from(a),i128::from(b));let q=SNELL_Q as i128;
+        let gg=g[0]*g[0]+g[1]*g[1];
+        let rad=(b*b*d*d+(b*b-a*a)*gg) as u128;
+        let [rl,rh]=sqrt_bracket(rad*SNELL_Q*SNELL_Q).map(|x|x as i128);
+        let mut p=[[0;2];3];let mut e=0;
+        for j in 0..3{for k in 0..2{
+            let num=|r|i128::from(depth+h[j])*g[k]*(r-a*d*q);
+            let den=|r|d*r+a*gg*q;
+            let lo=num(rl).div_euclid(den(rl)).min(num(rh).div_euclid(den(rh)));
+            let hi=ceil_div(num(rl),den(rl)).max(ceil_div(num(rh),den(rh)));
+            p[j][k]=v[j][k] as i128*d+lo;e=e.max(hi-lo);
+        }}
+        let s=reflect_bounds([a*d*q-rh,a*d*q-rl],[a*d*q+rl,a*d*q+rh]);
+        let r=reflect_bounds([b*b*d*q-a*rh,b*b*d*q-a*rl],
+            [b*b*d*q+a*rl,b*b*d*q+a*rh]);
+        let t=[SNELL_Q-(s[1]+r[1]+1)/2,SNELL_Q-(s[0]+r[0])/2];
+        Ok(Self{p,e,t})
+    }
+    pub fn projected(&self)->(Triangle,i128){(self.p,self.e)}
+    fn support(&self,edges:&[i128],axis:usize)->(usize,usize){
+        let lo=self.p.iter().map(|v|v[axis]).min().unwrap()-self.e;
+        let hi=self.p.iter().map(|v|v[axis]).max().unwrap()+self.e;
+        (edges.partition_point(|&v|v<=lo).saturating_sub(1),
+         edges.partition_point(|&v|v<=hi).min(edges.len()-1))
+    }
+    /// Split the source triangle into four equal-area subtriangles.
+    /// Each child inherits the SAME affine map and uniform source
+    /// measure. Terminal ambiguous area contributes only to upper.
+    /// No divide by projected determinant, including collapsed maps.
+    fn mass(&self,rect:[[i128;2];2],depth:u8,work:&mut usize,budget:usize)->R<[u128;2]>{
+        let s=1i128<<depth;
+        let q=self.p.map(|v|v.map(|x|x*s));
+        let rect=rect.map(|v|v.map(|x|x*s));let e=self.e*s;
+        let mut stack=vec![(q,depth)];let mut out=[0u128;2];
+        while let Some((p,left))=stack.pop(){
+            *work=work.checked_add(1).ok_or("plane work range")?;
+            if *work>budget{return Err("plane subdivision budget")}
+            let mut inside=true;let mut outside=false;
+            for k in 0..2{
+                let l=p.iter().map(|v|v[k]).min().unwrap();
+                let h=p.iter().map(|v|v[k]).max().unwrap();
+                let low=l-e;let high=h+e;let [a,b]=rect[k];
+                // Equality at a nonconstant affine extreme is a
+                // zero-source-area set, even with bounded map error.
+                if high<a||(high==a&&l<h)||low>=b{outside=true;break}
+                inside &= low>=a&&(high<b||(high==b&&l<h));
+            }
+            if outside{continue}
+            let weight=1u128<<(2*left);
+            if inside{out[0]+=weight;out[1]+=weight;continue}
+            if left==0{out[1]+=1;continue}
+            let mid=|a:Point,b:Point|[(a[0]+b[0])/2,(a[1]+b[1])/2];
+            let [a,b,c]=p;let ab=mid(a,b);let bc=mid(b,c);let ca=mid(c,a);
+            for child in [[a,ab,ca],[ab,b,bc],[ca,bc,c],[ab,bc,ca]]{
+                stack.push((child,left-1));
+            }
+        }
+        Ok([out[0]*self.t[0],out[1]*self.t[1]])
+    }
+}
+#[derive(Clone,Debug,Default,PartialEq,Eq)]
+pub struct PlaneWork{
+    pub mode_terms:usize,pub samples:usize,pub facets:usize,pub incidences:usize,
+    pub subdivision_nodes:usize,pub touched_bins:usize,
+}
+#[derive(Clone,Debug)]
+pub struct PlanePatch{
+    pub owner:u64,pub parent:u64,pub generation:u64,
+    pub changes:Vec<(usize,[u128;2])>,pub work:PlaneWork,
+}
+/// Same owner/immediate-predecessor discipline as WaterDetector and
+/// Frame. One fixed detector, one physical mode owner. All semantic
+/// refusals are staged before time, facets or bins change.
+#[derive(Debug)]
+pub struct PlaneDetector{
+    surface:DispersiveSurface,time:f64,heights:Vec<i64>,facets:Vec<Facet>,
+    x:Vec<i128>,y:Vec<i128>,a:i64,b:i64,depth:u8,masses:Vec<[u128;2]>,
+    owner:u64,generation:u64,last:Option<PlanePatch>,
+}
+impl PlaneDetector{
+    fn partition(e:&[i128])->bool{
+        (2..=2049).contains(&e.len())&&e.iter().all(|v|v.abs_diff(0)<=1_000_000_000_000)&&
+            e.windows(2).all(|w|w[0]<w[1])
+    }
+    pub fn denominator(&self)->u128{SNELL_Q*(1u128<<(2*self.depth))}
+    pub fn masses(&self)->&[[u128;2]]{&self.masses}
+    pub fn facets(&self)->&[Facet]{&self.facets}
+    pub fn generation(&self)->u64{self.generation}
+    pub fn time(&self)->f64{self.time}
+    fn visit(&self,f:Facet,work:&mut PlaneWork,budget:usize,
+        mut consume:impl FnMut(usize,[u128;2])->R<()>)->R<()>{
+        let (x0,x1)=f.support(&self.x,0);let(y0,y1)=f.support(&self.y,1);
+        for y in y0..y1{for x in x0..x1{
+            work.incidences+=1;
+            let v=f.mass([[self.x[x],self.x[x+1]],[self.y[y],self.y[y+1]]],
+                self.depth,&mut work.subdivision_nodes,budget)?;
+            consume(y*(self.x.len()-1)+x,v)?;
+        }}
+        Ok(())
+    }
+    pub fn new(surface:DispersiveSurface,time:f64,x:Vec<i128>,y:Vec<i128>,
+        a:i64,b:i64,depth:u8,budget:usize)->R<(Self,PlaneWork)>{
+        if !Self::partition(&x)||!Self::partition(&y)||depth>10||
+            (x.len()-1)*(y.len()-1)>1_000_000{return Err("plane detector extent")}
+        let(n,dx,h)=surface.extent();let count=2*n*n;
+        if count>budget{return Err("plane facet budget")}
+        let (heights,terms)=surface.sample(time)?;
+        let facets=(0..count).map(|id|Facet::new(n,id,dx,h,&heights,a,b)).collect::<R<Vec<_>>>()?;
+        let owner=crate::NEXT_OWNER.fetch_update(std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,|v|v.checked_add(1)).map_err(|_|"plane owner")?;
+        let mut d=Self{surface,time,heights,facets,x,y,a,b,depth,masses:vec![],
+            owner,generation:0,last:None};
+        let mut work=PlaneWork{mode_terms:terms,samples:n*n,facets:count,..PlaneWork::default()};
+        let mut masses=vec![[0u128;2];(d.x.len()-1)*(d.y.len()-1)];
+        for &f in &d.facets{d.visit(f,&mut work,budget,|i,v|{
+            for k in 0..2{masses[i][k]+=v[k];}Ok(())
+        })?;}
+        d.masses=masses;Ok((d,work))
+    }
+    pub fn advance(&mut self,time:f64,budget:usize)->R<PlanePatch>{
+        if time<self.time{return Err("plane time order")}
+        let next=self.generation.checked_add(1).ok_or("plane generation")?;
+        let (n,dx,h)=self.surface.extent();
+        let (heights,terms)=self.surface.sample(time)?;
+        let mut dirty=BTreeSet::new();
+        for j in 0..heights.len(){if heights[j]!=self.heights[j]{
+            let (x,y)=(j%n,j/n);
+            for yy in [y,(y+n-1)%n]{for xx in [x,(x+n-1)%n]{
+                // Conservative complete incident-square cover.
+                dirty.insert(2*(yy*n+xx));dirty.insert(2*(yy*n+xx)+1);
+            }}
+        }}
+        if dirty.len()>budget{return Err("plane facet budget")}
+        let mut work=PlaneWork{mode_terms:terms,samples:n*n,..PlaneWork::default()};
+        let mut totals:BTreeMap<usize,[[u128;2];2]>=BTreeMap::new();
+        let mut edits=Vec::new();
+        for id in dirty{
+            let f=Facet::new(n,id,dx,h,&heights,self.a,self.b)?;
+            if f==self.facets[id]{continue}
+            work.facets+=1;
+            for (side,g) in [self.facets[id],f].into_iter().enumerate(){
+                self.visit(g,&mut work,budget,|i,v|{
+                    let a=totals.entry(i).or_default();
+                    for k in 0..2{a[side][k]+=v[k];}Ok(())
+                })?;
+            }
+            edits.push((id,f));
+        }
+        work.touched_bins=totals.len();
+        let mut changes=Vec::new();
+        for (i,[a,b]) in totals{
+            let mut v=[0;2];
+            for k in 0..2{v[k]=self.masses[i][k].checked_sub(a[k])
+                .and_then(|x|x.checked_add(b[k])).ok_or("plane endpoint replacement")?;}
+            if v[0]>v[1]{return Err("plane enclosure")}
+            if v!=self.masses[i]{changes.push((i,v));}
+        }
+        for (i,f) in edits{self.facets[i]=f;}
+        for &(i,v) in &changes{self.masses[i]=v;}
+        let patch=PlanePatch{owner:self.owner,parent:self.generation,generation:next,changes,work};
+        self.heights=heights;self.time=time;self.generation=next;self.last=Some(patch.clone());
+        Ok(patch)
+    }
+}
+pub struct PlaneView{owner:u64,generation:u64,masses:Vec<[u128;2]>}
+impl PlaneView{
+    pub fn checkpoint(d:&PlaneDetector)->Self{
+        Self{owner:d.owner,generation:d.generation,masses:d.masses.clone()}
+    }
+    pub fn masses(&self)->&[[u128;2]]{&self.masses}
+    pub fn apply(&mut self,d:&PlaneDetector)->R<usize>{
+        let p=d.last.as_ref().ok_or("plane patch absent")?;
+        if p.owner!=self.owner||p.parent!=self.generation||
+            self.generation.checked_add(1)!=Some(p.generation)||p.generation!=d.generation{
+            return Err("plane checkpoint required")
+        }
+        for &(i,v) in &p.changes{self.masses[i]=v;}
+        self.generation=p.generation;Ok(p.changes.len())
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use crate::coarse_flow::SurfaceMode;
+    #[test]fn complete_source_triangle_even_if_collapsed(){
+        let f=Facet{p:[[1,1];3],e:0,t:[SNELL_Q;2]};let mut w=0;
+        assert_eq!(f.mass([[1,2],[1,2]],4,&mut w,100).unwrap(),[256*SNELL_Q;2]);
+        assert_eq!(f.mass([[0,1],[1,2]],4,&mut w,100).unwrap(),[0,0]);
+    }
+    #[test]fn warm_cold_and_refusal(){
+        let s=DispersiveSurface::new(9,2000,800000,1e-6,9.81,0.000072,
+            vec![SurfaceMode{k:[1,0],amplitude:0.0001,phase:0.0}]).unwrap();
+        let e:Vec<i128>=(-8..=18).map(|i|i*2000).collect();
+        let (mut d,_)=PlaneDetector::new(s.clone(),0.,e.clone(),e.clone(),3,4,4,10_000_000).unwrap();
+        let mut v=PlaneView::checkpoint(&d);
+        assert!(d.advance(0.01,0).is_err());assert_eq!(d.generation(),0);
+        assert_eq!(d.masses(),v.masses());
+        d.advance(0.01,10_000_000).unwrap();v.apply(&d).unwrap();
+        let (cold,_)=PlaneDetector::new(s,0.01,e.clone(),e,3,4,4,10_000_000).unwrap();
+        assert_eq!(v.masses(),cold.masses());assert!(v.apply(&d).is_err());
+    }
+}
