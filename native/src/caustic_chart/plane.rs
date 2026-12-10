@@ -7,6 +7,9 @@ use crate::coarse_flow::DispersiveSurface;
 use std::collections::{BTreeMap,BTreeSet};
 type Point=[i128;2];
 type Triangle=[Point;3];
+mod clip;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum IntegrationMethod{CheckedClip,Dyadic}
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Facet{p:Triangle,e:i128,t:[u128;2]}
@@ -89,6 +92,7 @@ pub struct PlaneWork{
     pub mode_terms:usize,pub samples:usize,pub facets:usize,pub incidences:usize,
     pub subdivision_nodes:usize,pub touched_bins:usize,
     pub facet_candidates:usize,pub retained_term_reads:usize,pub retained_terms:usize,
+    pub root_guards:usize,pub clip_attempts:usize,pub clip_steps:usize,pub clip_fallbacks:usize,
 }
 #[derive(Clone,Debug)]
 pub struct PlanePatch{
@@ -103,7 +107,7 @@ pub struct PlaneDetector{
     surface:DispersiveSurface,time:f64,heights:Vec<i64>,facets:Vec<Facet>,
     x:Vec<i128>,y:Vec<i128>,a:i64,b:i64,depth:u8,masses:Vec<[u128;2]>,
     owner:u64,generation:u64,last:Option<PlanePatch>,
-    terms:Vec<Vec<(usize,[u128;2])>>,term_count:usize,
+    terms:Vec<Vec<(usize,[u128;2])>>,term_count:usize,method:IntegrationMethod,
 }
 impl PlaneDetector{
     fn partition(e:&[i128])->bool{
@@ -116,19 +120,47 @@ impl PlaneDetector{
     pub fn generation(&self)->u64{self.generation}
     pub fn time(&self)->f64{self.time}
     pub fn term_count(&self)->usize{self.term_count}
+    fn integrate(&self,f:Facet,rect:[[i128;2];2],work:&mut PlaneWork,budget:usize)->R<[u128;2]>{
+        let scale=1u128<<(2*self.depth);
+        if self.method==IntegrationMethod::CheckedClip{
+            work.root_guards+=1;
+            if work.root_guards+work.clip_steps+work.subdivision_nodes>budget{return Err("plane integration budget")}
+            let mut inside=true;
+            for k in 0..2{
+                let l=f.p.iter().map(|v|v[k]).min().unwrap();
+                let h=f.p.iter().map(|v|v[k]).max().unwrap();
+                let [a,b]=rect[k];let low=l-f.e;let high=h+f.e;
+                if high<a||(high==a&&l<h)||low>=b{return Ok([0,0])}
+                inside &= low>=a&&(high<b||(high==b&&l<h));
+            }
+            if inside{return Ok([scale*f.t[0],scale*f.t[1]])}
+            work.clip_attempts+=1;
+            let mut spent=0;
+            let bound=clip::bounds(f.p,f.e,rect,scale,&mut spent);
+            work.clip_steps+=spent;
+            if work.root_guards+work.clip_steps+work.subdivision_nodes>budget{return Err("plane clip budget")}
+            if let Some([lo,hi])=bound{return Ok([lo*f.t[0],hi*f.t[1]])}
+            work.clip_fallbacks+=1;
+        }
+        let left=budget.checked_sub(work.root_guards+work.clip_steps).ok_or("plane integration budget")?;
+        f.mass(rect,self.depth,&mut work.subdivision_nodes,left)
+    }
     fn visit(&self,f:Facet,work:&mut PlaneWork,budget:usize,
         mut consume:impl FnMut(usize,[u128;2])->R<()>)->R<()>{
         let (x0,x1)=f.support(&self.x,0);let(y0,y1)=f.support(&self.y,1);
         for y in y0..y1{for x in x0..x1{
             work.incidences+=1;
-            let v=f.mass([[self.x[x],self.x[x+1]],[self.y[y],self.y[y+1]]],
-                self.depth,&mut work.subdivision_nodes,budget)?;
+            let v=self.integrate(f,[[self.x[x],self.x[x+1]],[self.y[y],self.y[y+1]]],work,budget)?;
             consume(y*(self.x.len()-1)+x,v)?;
         }}
         Ok(())
     }
     pub fn new(surface:DispersiveSurface,time:f64,x:Vec<i128>,y:Vec<i128>,
         a:i64,b:i64,depth:u8,budget:usize)->R<(Self,PlaneWork)>{
+        Self::new_with_method(surface,time,x,y,a,b,depth,budget,IntegrationMethod::CheckedClip)
+    }
+    pub fn new_with_method(surface:DispersiveSurface,time:f64,x:Vec<i128>,y:Vec<i128>,
+        a:i64,b:i64,depth:u8,budget:usize,method:IntegrationMethod)->R<(Self,PlaneWork)>{
         if !Self::partition(&x)||!Self::partition(&y)||depth>10||
             (x.len()-1)*(y.len()-1)>1_000_000{return Err("plane detector extent")}
         let(n,dx,h)=surface.extent();let count=2*n*n;
@@ -138,7 +170,7 @@ impl PlaneDetector{
         let owner=crate::NEXT_OWNER.fetch_update(std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,|v|v.checked_add(1)).map_err(|_|"plane owner")?;
         let mut d=Self{surface,time,heights,facets,x,y,a,b,depth,masses:vec![],
-            owner,generation:0,last:None,terms:Vec::with_capacity(count),term_count:0};
+            owner,generation:0,last:None,terms:Vec::with_capacity(count),term_count:0,method};
         let mut work=PlaneWork{mode_terms:terms,samples:n*n,facets:count,facet_candidates:count,..PlaneWork::default()};
         let mut masses=vec![[0u128;2];(d.x.len()-1)*(d.y.len()-1)];
         for &f in &d.facets{
@@ -155,6 +187,13 @@ impl PlaneDetector{
     pub fn advance(&mut self,time:f64,budget:usize)->R<PlanePatch>{
         if time<self.time{return Err("plane time order")}
         let next=self.generation.checked_add(1).ok_or("plane generation")?;
+        // Time-addressable deterministic model and immutable physical
+        // parameters: exact same address needs no sample or facet scan.
+        if time==self.time{
+            let patch=PlanePatch{owner:self.owner,parent:self.generation,generation:next,
+                changes:vec![],work:PlaneWork{retained_terms:self.term_count,..PlaneWork::default()}};
+            self.generation=next;self.last=Some(patch.clone());return Ok(patch)
+        }
         let (n,dx,h)=self.surface.extent();
         let (heights,terms)=self.surface.sample(time)?;
         let mut dirty=BTreeSet::new();
@@ -240,5 +279,21 @@ mod tests{
         d.advance(0.01,10_000_000).unwrap();v.apply(&d).unwrap();
         let (cold,_)=PlaneDetector::new(s,0.01,e.clone(),e,3,4,4,10_000_000).unwrap();
         assert_eq!(v.masses(),cold.masses());assert!(v.apply(&d).is_err());
+        let p=d.advance(0.01,0).unwrap();assert!(p.changes.is_empty());assert_eq!(p.work.samples,0);
+        assert_eq!(v.apply(&d).unwrap(),0);
+    }
+}
+
+#[cfg(test)]
+mod clip_comparison_tests{
+    use super::*;
+    use crate::coarse_flow::SurfaceMode;
+    #[test]fn tighter_than_dyadic_on_same_geometry(){
+        let s=DispersiveSurface::new(9,2000,800000,1e-6,9.81,0.000072,
+            vec![SurfaceMode{k:[1,0],amplitude:0.0001,phase:0.0}]).unwrap();
+        let e:Vec<i128>=(-8..=18).map(|i|i*2000).collect();
+        let (a,_)=PlaneDetector::new(s.clone(),0.,e.clone(),e.clone(),3,4,5,10_000_000).unwrap();
+        let (b,_)=PlaneDetector::new_with_method(s,0.,e.clone(),e,3,4,5,10_000_000,IntegrationMethod::Dyadic).unwrap();
+        for (x,y) in a.masses().iter().zip(b.masses()){assert!(y[0]<=x[0]&&x[1]<=y[1]);}
     }
 }
