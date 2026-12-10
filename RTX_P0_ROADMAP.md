@@ -1682,3 +1682,77 @@ rough/angular scattering and full coupled diffuse/coherent equations;
 radiometric calibration and analytic/kernel/native/Vulkan acceptance.
 No native Rust compiler or Agda toolchain available; no CI, GPU or SLR
 changes. Native regressions source-written only.
+
+
+## Weighted contraction and signed oriented physical revision — 2026-12-10
+
+Native 5d857855 replaces the oriented scene's scalar row prior with a
+retained SceneCertificate: complete nonnegative Q40 upper matrix A,
+strictly positive exact Q40 weights w, upper weighted row sums,
+q<1 and per-surface field caps. Unweighted w=1 is the first candidate.
+If refused, bounded recurrence w <- 1+A w proposes further weights
+(at most 64 updates, weight cap 2^20, outward checked arithmetic).
+Every candidate is certified independently, not a complete spectral
+radius decision procedure. Weighted cap_i = w_i max_j(E_j/w_j)/(1-q).
+The underlying physical integral domination remains conditional on
+the existing regional kernel and complete declared support premises.
+No assertion of general first-hit visibility or passive conservation.
+
+Revision d = (E'-E)+(T'-T)X is computed on the retained old physical
+field. Material edits use the signed emission/reflectance difference
+and old incoming field bound; affected blocker pairs use the interval
+difference of two integrals of the SAME old field; unaffected pairs
+have zero direct defect. For opaque insertion/removal d has the
+appropriate nonpositive/nonnegative sign (d9e00fef); replacement is
+not necessarily monotone. With the new certificate, take a normalized
+defect interval containing zero and all d_i/w_i, divide by 1-q,
+intersect each weighted global shift with its signed local equation
+d_i + [0, (A'w)_i]*normalizedShift, then meet old field + shift with
+the new physical prior. Stage all fields before publication.
+Old cut best values still invalidate by generation, and dirty
+geometry still requires complete budgeted refresh. No direct
+same-witness meet between different physical revisions.
+
+340d4fff integrates four-hop reverse influence in weighted root
+coordinates into actual oriented point acquisition. One upstream row
+at most per unresolved probe shares its term budget; the receiver
+then performs a zero-new-acquisition refresh. Alternate receiver
+and upstream split hints; scoring uses normalized source field width.
+The influence is only ordering, not a certified attribution or
+convergence/complexity claim. Existing complete cuts and CIE admission
+remain authoritative; fair explicit sweeps remain available.
+6f89dd3a and 53b4a37c expose dependency_rows in shared observer work.
+Native source tests cover weighted admission vs unweighted refusal,
+one-surface signed revision, upstream shared budget and monotone
+blocker insertion/removal. All native tests are unexecuted.
+
+Independent executed native/tests/rtx_weighted_revision_model.py
+(954c4e72; verified Git blob a4d8e5e8c0ee537914f650993fb14112a568a13c)
+uses Q40 unbounded integer interval operations and exact Fraction
+Gauss-Jordan solutions on 100 finite nonnormal 3–6-surface scenes,
+two spatial cells per surface. 100/100 initial weighted admissions,
+1200 revisions, 32832 old/difference/new point inclusions;
+300 positive and 300 negative emission revisions, 300 finite
+visibility coefficient reductions, 300 unchanged-scene controls.
+Explicit unstable matrix refusal. Positive/negative/zero sign
+assertions passed. This is a finite comparison model, not native
+i128, physical blocker, reflectance-edit, scheduler performance or
+continuum validation. The reference does not use the extra monotone
+blocker sign clip (which remains a source-written native refinement).
+
+Formal dea687f9 adds WeightedSceneComparison: complete weighted
+positive row majorant by finite induction and transported same-new-
+witness meet. Reuses RTXCoherentTransportExact.RetainedSchurExact.
+physicalRevision for the signed algebra, with existing source-cut
+revision and enclosure owners. Real resolvent positivity/contraction,
+signed interval translation and machine correspondence remain
+separate from the finite Nat seams. Agda not kernel checked.
+
+Remaining: tighter/scalable root mass certificate (first-hit angular
+support or stronger weights/region subdivision), inverse indexed
+dependencies and quantitative acquisition progress, general scene
+visibility/path discovery and outgoing-to-next-hit frame closure,
+rough/angular scattering and coupled coherent/diffuse equations,
+measured radiometry, analytic and native/kernel acceptance, resident
+Vulkan and matched-quality timing. No CI, native Rust or Agda
+execution, GPU benchmarks or SLR edits.
