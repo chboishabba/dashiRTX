@@ -136,21 +136,21 @@ mod tests{
 pub struct HeightRayChart {
     heights:Vec<i64>,
     // y_i = base*i + gain*(h_{i+1}-h_{i-1}), clamped endpoint slopes.
-    base:i64,gain:i64,projected:Vec<i128>,
+    base:i64,gain:i64,projected:Vec<i128>,weights:Vec<u64>,
 }
 /// Retains old/new segment endpoints once, so all affected detector
 /// bins may consume the same edit. Bound to this owner/edit by caller;
 /// not yet a versioned cross-owner presentation packet.
 #[derive(Clone,Debug,Default)]
-pub struct HeightRayDelta{changed:Vec<([i128;2],[i128;2])>}
+pub struct HeightRayDelta{changed:Vec<([i128;2],[i128;2],u64)>}
 impl HeightRayDelta{
     pub fn bin(&self,l:i128,h:i128,scale:u64)->R<([[u128;2];2],HeightRayWork)>{
         HeightRayChart::validate_bin(l,h,scale)?;
         let mut old=[0,0];let mut new=[0,0];
-        for &(a,b) in &self.changed{
+        for &(a,b,w) in &self.changed{
             let x=HeightRayChart::segment(a[0],a[1],l,h,scale);
             let y=HeightRayChart::segment(b[0],b[1],l,h,scale);
-            for k in 0..2{old[k]+=x[k];new[k]+=y[k];}
+            for k in 0..2{old[k]+=x[k]*u128::from(w);new[k]+=y[k]*u128::from(w);}
         }
         Ok(([old,new],HeightRayWork{nodes:0,segments:2*self.changed.len() as u64}))
     }
@@ -159,11 +159,21 @@ impl HeightRayDelta{
 pub struct HeightRayWork{pub nodes:u64,pub segments:u64}
 impl HeightRayChart {
     pub fn new(heights:Vec<i64>,base:i64,gain:i64)->R<Self>{
+        let weights=vec![1;heights.len().saturating_sub(1)];
+        Self::new_weighted(heights,base,gain,weights)
+    }
+    /// Segment flux weights, not point intensity. Inspired by Zhou,
+    /// Sun, Deng and Zhang, TVCG 2026, DOI 10.1109/TVCG.2025.3633081.
+    /// The source model fit, visibility and Snell map are NOT implemented here.
+    pub fn new_weighted(heights:Vec<i64>,base:i64,gain:i64,weights:Vec<u64>)->R<Self>{
         if !(2..=1_000_001).contains(&heights.len())||!(1..=1_000_000_000).contains(&base)||
             gain.unsigned_abs()>1_000_000_000||heights.iter().any(|x|x.unsigned_abs()>1_000_000_000){
             return Err("height ray chart range")
         }
-        let mut s=Self{heights,base,gain,projected:vec![]};
+        if weights.len()!=heights.len()-1||weights.iter().any(|&w|w>1_000_000_000){
+            return Err("source flux weight range")
+        }
+        let mut s=Self{heights,base,gain,projected:vec![],weights};
         s.projected=(0..s.heights.len()).map(|j|s.node(j)).collect();
         Ok(s)
     }
@@ -194,11 +204,55 @@ impl HeightRayChart {
     pub fn mass(&self,l:i128,h:i128,scale:u64)->R<([u128;2],HeightRayWork)>{
         Self::validate_bin(l,h,scale)?;
         let mut out=[0,0];
-        for p in self.projected.windows(2){
+        for (p,&w) in self.projected.windows(2).zip(&self.weights){
             let m=Self::segment(p[0],p[1],l,h,scale);
-            out[0]+=m[0];out[1]+=m[1];
+            out[0]+=m[0]*u128::from(w);out[1]+=m[1]*u128::from(w);
         }
         Ok((out,HeightRayWork{nodes:0,segments:(self.projected.len()-1) as u64}))
+    }
+    /// Pull a half-open detector interval back to a segment's source
+    /// parameter t in [0,1]. Closed endpoints can be used for measure
+    /// because single points are null, EXCEPT the collapsed map.
+    /// Each endpoint gets an outward integer bracket.
+    fn pull(a:i128,b:i128,l:i128,h:i128,scale:u64)->Option<[[u128;2];2]>{
+        let q=u128::from(scale);
+        if a==b{return if l<=a&&a<h{Some([[0,0],[q,q]])}else{None}}
+        let (lo,hi,d)=if b>a{(l-a,h-a,b-a)}else{(a-h,a-l,a-b)};
+        let bound=|x:i128|{
+            let n=(x.clamp(0,d) as u128)*q;
+            let d=d as u128;
+            [n/d,n/d+if n%d==0{0}else{1}]
+        };
+        if hi<=0||lo>=d{return None}
+        Some([bound(lo),bound(hi)])
+    }
+    /// Dual-plane observation of the SAME segment parameter.
+    /// Inspired by Sun, Deng, Zhang arXiv:2604.00831 (2026).
+    /// Uses a second gain on the same source height/flux chart.
+    /// This is paired forward measurement, not their OT lens optimizer.
+    pub fn joint_mass(&self,second_gain:i64,a:[i128;2],b:[i128;2],scale:u64)
+        ->R<([u128;2],HeightRayWork)>{
+        Self::validate_bin(a[0],a[1],scale)?;
+        Self::validate_bin(b[0],b[1],scale)?;
+        if second_gain.unsigned_abs()>1_000_000_000{return Err("second plane gain")}
+        let node=|j:usize|{
+            let l=j.saturating_sub(1);let r=(j+1).min(self.heights.len()-1);
+            i128::from(self.base)*j as i128+i128::from(second_gain)*
+                (i128::from(self.heights[r])-i128::from(self.heights[l]))
+        };
+        let mut last=node(0);let mut out=[0u128;2];
+        for (j,(p,&w)) in self.projected.windows(2).zip(&self.weights).enumerate(){
+            let next=node(j+1);
+            if let (Some([al,ah]),Some([bl,bh]))=(
+                Self::pull(p[0],p[1],a[0],a[1],scale),
+                Self::pull(last,next,b[0],b[1],scale)){
+                let lower=ah[0].min(bh[0]).saturating_sub(al[1].max(bl[1]));
+                let upper=ah[1].min(bh[1]).saturating_sub(al[0].max(bl[0]));
+                out[0]+=lower*u128::from(w);out[1]+=upper*u128::from(w);
+            }
+            last=next;
+        }
+        Ok((out,HeightRayWork{nodes:self.heights.len() as u64,segments:self.weights.len() as u64}))
     }
     /// Stage one local edit and return a reusable endpoint delta.
     /// Every dependent segment is identified by the exact stencil.
@@ -223,13 +277,24 @@ impl HeightRayChart {
         let old:Vec<_>=segments.iter().map(|&k|[self.projected[k],self.projected[k+1]]).collect();
         self.heights[j]=height;
         for &k in &nodes{self.projected[k]=self.node(k)}
-        let changed=segments.iter().zip(old).map(|(&k,a)|(a,[self.projected[k],self.projected[k+1]])).collect();
+        let changed=segments.iter().zip(old).map(|(&k,a)|(a,[self.projected[k],self.projected[k+1]],self.weights[k])).collect();
         Ok((HeightRayDelta{changed},HeightRayWork{nodes:nodes.len() as u64,segments:segments.len() as u64}))
     }
 }
 #[cfg(test)]
 mod height_tests{
     use super::*;
+    #[test] fn weighted_joint_and_edit(){
+        let mut c=HeightRayChart::new_weighted(vec![0,4,0],4,1,vec![2,5]).unwrap();
+        assert_eq!(c.mass(-100,100,1024).unwrap().0,[7168,7168]);
+        assert_eq!(c.joint_mass(2,[-100,100],[-100,100],1024).unwrap().0,[7168,7168]);
+        let (m,_)=c.joint_mass(1,[4,5],[5,6],1024).unwrap();
+        assert_eq!(m,[0,0]);
+        let old=c.mass(3,5,1024).unwrap().0;
+        let (d,_)=c.edit_height(1,2).unwrap();
+        let ([r,a],_)=d.bin(3,5,1024).unwrap();
+        assert_eq!([old[0]-r[0]+a[0],old[1]-r[1]+a[1]],c.mass(3,5,1024).unwrap().0);
+    }
     #[test] fn folded_and_flat_segments_preserve_mass(){
         let c=HeightRayChart::new(vec![0,4,0,4,0],4,1).unwrap();
         let (m,_)=c.mass(-100,100,1024).unwrap();
