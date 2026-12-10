@@ -170,19 +170,24 @@ fn render_tiles(out:&Path,scenes:&[OrientedSceneResident],obs:&Cie1931Observer,
     Ok(admitted)
 }
 
-fn refine(s:&mut OrientedSceneResident)->R<()>{
-    let roots=s.roots().to_vec();
-    let mut children=Vec::new();
-    for &r in &roots{children.extend(s.refine(r)?);}
+fn refine(s:&mut OrientedSceneResident,depth:usize,angular_budget:usize)->R<()>{
+    let clock=Instant::now();
+    let mut children=s.roots().to_vec();
+    for _ in 0..depth{
+        let mut next=Vec::new();
+        for r in children{next.extend(s.refine(r)?);}
+        children=next;
+    }
     for step in 0..8{
-        let (rows,w)=s.advance(10,16,0)?;
+        let (rows,w)=s.advance(children.len(),16,0)?;
         println!("sweep {step}: rows={rows} work={w:?}");
     }
     // Explicit angular cell budget; no uncharged first-hit traversal.
     for child in children{
-        let a=s.angular_probe(child,31,0)?;
+        let a=s.angular_probe(child,angular_budget,0)?;
         println!("angular: cells={} acquired={} hit_tests={} term_evaluations={} priority_entries={} domain_nodes={} copied_cells={} unresolved={:?}",a.active_cells,a.acquired,a.hit_tests,a.term_evaluations,a.priority_entries,a.domain_nodes,a.copied_cells,a.unresolved_mass.endpoints());
     }
+    println!("refine_us={} inventory={:?}",clock.elapsed().as_micros(),s.logical_inventory());
     Ok(())
 }
 fn main()->R<()>{
@@ -190,7 +195,12 @@ fn main()->R<()>{
     let out=args.next().unwrap_or_else(||"oriented_demo".into());
     let w=args.next().map(|v|v.parse::<usize>()).transpose()?.unwrap_or(DEFAULT_W);
     let h=args.next().map(|v|v.parse::<usize>()).transpose()?.unwrap_or(DEFAULT_H);
-    if w==0||h==0||w>2048||h>2048{return Err("demo resolution".into())}
+    let depth=args.next().map(|v|v.parse::<usize>()).transpose()?.unwrap_or(1);
+    let angular_budget=args.next().map(|v|v.parse::<usize>()).transpose()?.unwrap_or(31);
+    if w==0||h==0||w>2048||h>2048||!(1..=4).contains(&depth)||!(5..=1023).contains(&angular_budget){
+        return Err("demo resolution, spatial depth or angular budget".into())
+    }
+    println!("config width={w} height={h} depth={depth} angular_budget={angular_budget}");
     let out=Path::new(&out);fs::create_dir_all(out)?;
     let clock=Instant::now();
     let setup=Instant::now();
@@ -200,7 +210,7 @@ fn main()->R<()>{
     let mut cache=None;
     let obs=Cie1931Samples::bundled()?.compile(CieSupport::PointSamples,&[])?;
     let coarse=render(out,"00_coarse",&scenes,&obs,w,h,&mut cache)?;
-    for s in &mut scenes{refine(s)?;}
+    for s in &mut scenes{refine(s,depth,angular_budget)?;}
     let refined=render(out,"01_refined",&scenes,&obs,w,h,&mut cache)?;
     for (a,b) in coarse.iter().zip(&refined){
         if a.is_some()&&a!=b{return Err("same-scene admission lost or changed".into())}
@@ -221,7 +231,7 @@ fn main()->R<()>{
     for s in &mut scenes{
         let w=s.edit_blocker(0,Some(blocker(7)),31)?;
         println!("edit: {w:?}");
-        for _ in 0..4{let (rows,w)=s.advance(10,16,0)?;println!("warm sweep: rows={rows} work={w:?}");}
+        for _ in 0..4{let (rows,w)=s.advance(5*(1usize<<depth),16,0)?;println!("warm sweep: rows={rows} work={w:?}");}
         println!("warm inventory={:?}",s.logical_inventory());
     }
     println!("revision_and_warm_refinement_us={}",revision.elapsed().as_micros());
@@ -230,7 +240,7 @@ fn main()->R<()>{
     let mut cold=(0..3).map(|j|scene(j,7)).collect::<R<Vec<_>>>()?;
     println!("cold_setup_us={}",cold_setup.elapsed().as_micros());
     for s in &cold{println!("cold build={:?}",s.build_work());}
-    for s in &mut cold{refine(s)?;}
+    for s in &mut cold{refine(s,depth,angular_budget)?;}
     let reference=render(out,"03_moved_cold",&cold,&obs,w,h,&mut None)?;
     let mut common=0;
     for (a,b) in moved.iter().zip(&reference){
