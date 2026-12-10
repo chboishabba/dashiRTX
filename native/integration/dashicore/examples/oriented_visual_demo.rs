@@ -233,7 +233,7 @@ fn refine(s:&mut OrientedSceneResident,depth:usize,angular_budget:usize)->R<()>{
     let mut children=s.roots().to_vec();
     for _ in 0..depth{
         let mut next=Vec::new();
-        for r in children{next.extend(s.refine(r)?);}
+        for r in children{let (kids,work)=s.refine_counted(r)?;next.extend(kids);println!("split work={work:?}");}
         children=next;
     }
     for step in 0..8{
@@ -245,7 +245,7 @@ fn refine(s:&mut OrientedSceneResident,depth:usize,angular_budget:usize)->R<()>{
         let a=s.angular_probe(child,angular_budget,0)?;
         println!("angular: {a:?}");
     }
-    println!("refine_us={} inventory={:?}",clock.elapsed().as_micros(),s.logical_inventory());
+    println!("refine_us={} inventory={:?} reverse={:?}",clock.elapsed().as_micros(),s.logical_inventory(),s.reverse_inventory());
     Ok(())
 }
 fn main()->R<()>{
@@ -292,8 +292,15 @@ fn main()->R<()>{
     for s in &mut scenes{
         let w=s.edit_blocker(0,Some(blocker(7)),31)?;
         println!("edit: {w:?}");
-        for _ in 0..4{let (rows,w)=s.advance(5*(1usize<<depth),16,0)?;println!("warm sweep: rows={rows} work={w:?}");}
-        println!("warm inventory={:?}",s.logical_inventory());
+        for _ in 0..4{
+            let (rows,w)=s.advance_pending(5*(1usize<<depth),16,0)?;
+            println!("warm pending: rows={rows} work={w:?}");
+        }
+        // Explicit fair passes still acquire cold and optional rows;
+        // pending processing does not claim convergence on its own.
+        for _ in 0..2{let (rows,w)=s.advance(5*(1usize<<depth),16,0)?;
+            println!("warm fair sweep: rows={rows} work={w:?}");}
+        println!("warm inventory={:?} reverse={:?}",s.logical_inventory(),s.reverse_inventory());
     }
     println!("revision_and_warm_refinement_us={}",revision.elapsed().as_micros());
     let moved=render(out,"02_moved",&scenes,&obs,w,h,&mut cache)?;
