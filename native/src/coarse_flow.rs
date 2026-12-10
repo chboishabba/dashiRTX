@@ -245,3 +245,72 @@ mod deposition_tests{
         assert!(deposit(&[(a,vec![(0,8)])],3,9).is_err());
     }
 }
+
+
+/// Periodic linear shallow-water characteristics at c*dt/dx=1.
+/// eta=r+l, discharge/c=r-l. c=sqrt(g*H), with common depth units.
+/// Exact transport of piecewise-constant characteristic averages; the
+/// nodal optical reconstruction is a separately declared interpolation.
+/// Classical linearized shallow water, not Cirrus or nonlinear NS.
+#[derive(Clone,Debug)]
+pub struct LinearSurface{right:Vec<i64>,left:Vec<i64>,offset:usize,depth:i64}
+impl LinearSurface{
+    pub fn new(right:Vec<i64>,left:Vec<i64>,depth:i64)->R<Self>{
+        if right.len()!=left.len()||!(3..=1_000_000).contains(&right.len())||
+            !(1..=1_000_000).contains(&depth){return Err("surface extent")}
+        let a=right.iter().map(|x|x.unsigned_abs()).max().unwrap_or(0);
+        let b=left.iter().map(|x|x.unsigned_abs()).max().unwrap_or(0);
+        if u128::from(a)+u128::from(b)>u128::from(depth as u64)/10{
+            return Err("linear surface small amplitude")
+        }
+        Ok(Self{right,left,offset:0,depth})
+    }
+    pub fn depth(&self)->i64{self.depth}
+    pub fn len(&self)->usize{self.right.len()}
+    fn at(&self,j:usize,offset:usize)->(i64,i64){
+        let n=self.len();
+        (self.right[(j+n-offset)%n],self.left[(j+offset)%n])
+    }
+    pub fn height(&self,j:usize)->Option<i64>{
+        if j>=self.len(){return None}
+        let (r,l)=self.at(j,self.offset);Some(r+l)
+    }
+    pub fn heights(&self)->Vec<i64>{(0..self.len()).map(|j|self.height(j).unwrap()).collect()}
+    /// Sum height, discharge/c and twice normalized quadratic energy.
+    /// All are conserved by the two permutations, not merely checked
+    /// at the current camera view.
+    pub fn invariants(&self)->[i128;3]{
+        let mut v=[0;3];
+        for (&r,&l) in self.right.iter().zip(&self.left){
+            let (r,l)=(i128::from(r),i128::from(l));
+            v[0]+=r+l;v[1]+=r-l;v[2]+=2*(r*r+l*l);
+        }
+        v
+    }
+    /// Discover all changed reconstructed heights before publication.
+    /// This scans n samples; no sparse physical-discovery claim.
+    pub fn preview(&self,steps:usize)->Vec<(usize,i64)>{
+        let next=(self.offset+steps%self.len())%self.len();
+        (0..self.len()).filter_map(|j|{
+            let (r,l)=self.at(j,next);
+            (self.height(j)!=Some(r+l)).then_some((j,r+l))
+        }).collect()
+    }
+    pub(crate) fn advance(&mut self,steps:usize){
+        self.offset=(self.offset+steps%self.len())%self.len();
+    }
+}
+#[cfg(test)]
+mod linear_surface_tests{
+    use super::*;
+    #[test]fn exact_counterpropagating_characteristics(){
+        let mut w=LinearSurface::new(vec![1,0,0,0],vec![0,0,-1,0],100).unwrap();
+        let initial=w.invariants();
+        assert_eq!(w.heights(),vec![1,0,-1,0]);
+        assert_eq!(w.preview(1),vec![(0,0),(2,0)]);
+        w.advance(1);assert_eq!(w.heights(),vec![0,0,0,0]);
+        assert_eq!(w.invariants(),initial);
+        w.advance(3);assert_eq!(w.heights(),vec![1,0,-1,0]);
+        assert_eq!(w.invariants(),initial);
+    }
+}
