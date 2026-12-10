@@ -332,3 +332,17 @@ receiver, not invention of those laws. Original Zhou/Sun,
 Steinberg/Pharr, Hong/Kern, Cirrus, PF-FLIP, VPM authorship and
 remaining algorithm obligations retained. No full-paper,
 nonlinear NS, long-wave accuracy, wave or performance claim.
+
+
+### Dispersive 2D water and source-domain detector triangles
+
+Classical inviscid gravity-capillary dispersion with finite depth,
+Snell/Fresnel, affine triangle pullback, convex clipping and
+rank-one determinant identity remain classical. Sources and exact
+scope in [RTX_P0_ROADMAP.md](RTX_P0_ROADMAP.md), D6c dispersive 2D.
+Local extension is bounded source-domain triangle acquisition and
+retained facet-bin endpoint replacement under evolving 2D mode
+geometry. Original eight-paper authorship, adopted finite seams
+and unpaid actual algorithms retained. No novelty claim for the
+classical physical laws, subdivision, clipping or modal synthesis.
+No continuum, native performance or wave/Clay acceptance claim.
