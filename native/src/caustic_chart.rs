@@ -126,3 +126,126 @@ mod tests{
         for (k,e) in edges.windows(2).enumerate(){assert_eq!(old[k],i128::from(b.mass(e[0],e[1]).unwrap().0))}
     }
 }
+
+/// A continuous, piecewise affine paraxial map on equally spaced
+/// source intervals, each carrying one unit of incoherent flux.
+/// No claim of exact Snell geometry: a physical producer must bound
+/// its projection error against the actual surface and optical law.
+/// Integer detector coordinates may use a common fixed denominator.
+#[derive(Clone,Debug)]
+pub struct HeightRayChart {
+    heights:Vec<i64>,
+    // y_i = base*i + gain*(h_{i+1}-h_{i-1}), clamped endpoint slopes.
+    base:i64,gain:i64,projected:Vec<i128>,
+}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct HeightRayWork{pub nodes:u64,pub segments:u64}
+impl HeightRayChart {
+    pub fn new(heights:Vec<i64>,base:i64,gain:i64)->R<Self>{
+        if !(2..=1_000_001).contains(&heights.len())||!(1..=1_000_000_000).contains(&base)||
+            gain.unsigned_abs()>1_000_000_000||heights.iter().any(|x|x.unsigned_abs()>1_000_000_000){
+            return Err("height ray chart range")
+        }
+        let mut s=Self{heights,base,gain,projected:vec![]};
+        s.projected=(0..s.heights.len()).map(|j|s.node(j)).collect();
+        Ok(s)
+    }
+    fn node(&self,j:usize)->i128{
+        let a=j.saturating_sub(1);let b=(j+1).min(self.heights.len()-1);
+        i128::from(self.base)*(j as i128)+i128::from(self.gain)*
+            (i128::from(self.heights[b])-i128::from(self.heights[a]))
+    }
+    pub fn projected(&self)->&[i128]{&self.projected}
+    /// Outward mass bounds in units 1/scale on a complete segment.
+    /// At zero slope the segment is an atom, not a division by zero.
+    fn segment(a:i128,b:i128,l:i128,h:i128,scale:u64)->[u128;2]{
+        if a==b{
+            let m=if l<=a&&a<h{u128::from(scale)}else{0};
+            return [m,m]
+        }
+        let x=a.min(b);let y=a.max(b);
+        let width=(y.min(h)-x.max(l)).max(0) as u128;
+        let d=(y-x) as u128;
+        let n=width*u128::from(scale);
+        [n/d,n/d+u128::from(n%d!=0)]
+    }
+    fn validate_bin(l:i128,h:i128,scale:u64)->R<()>{
+        const LIM:i128=1i128<<64;
+        if l>=h||l < -LIM||h>LIM||scale==0||scale>1<<40{return Err("height detector range")}
+        Ok(())
+    }
+    pub fn mass(&self,l:i128,h:i128,scale:u64)->R<([u128;2],HeightRayWork)>{
+        Self::validate_bin(l,h,scale)?;
+        let mut out=[0,0];
+        for p in self.projected.windows(2){
+            let m=Self::segment(p[0],p[1],l,h,scale);
+            out[0]+=m[0];out[1]+=m[1];
+        }
+        Ok((out,HeightRayWork{nodes:0,segments:(self.projected.len()-1) as u64}))
+    }
+    /// Local edit: the central-difference stencil changes at most two
+    /// projected nodes (plus clamped endpoint self dependence). Charge
+    /// the union of adjacent segments, preserve every unchanged term.
+    /// Caller supplies the retained SAME-bin total, obtained from
+    /// mass() or prior successful edits. Do not trust external totals
+    /// as a physical admission certificate. This API returns old/new
+    /// segment sums rather than mutating a caller-provided total.
+    pub fn edit_height(&mut self,j:usize,height:i64,l:i128,h:i128,scale:u64)
+        ->R<([[u128;2];2],HeightRayWork)>{
+        Self::validate_bin(l,h,scale)?;
+        if j>=self.heights.len()||height.unsigned_abs()>1_000_000_000{
+            return Err("height edit range")
+        }
+        if self.heights[j]==height{return Ok(([[0,0];2],HeightRayWork::default()))}
+        let n=self.heights.len();
+        let mut nodes=Vec::new();
+        for k in j.saturating_sub(1)..=(j+1).min(n-1){
+            if k.saturating_sub(1)==j||(k+1).min(n-1)==j{nodes.push(k)}
+        }
+        let mut segments=Vec::new();
+        for &k in &nodes{
+            if k>0{segments.push(k-1)}
+            if k+1<n{segments.push(k)}
+        }
+        segments.sort_unstable();segments.dedup();
+        let sum=|p:&[i128]|{
+            let mut out=[0,0];
+            for &k in &segments{
+                let m=Self::segment(p[k],p[k+1],l,h,scale);
+                out[0]+=m[0];out[1]+=m[1];
+            }
+            out
+        };
+        let old=sum(&self.projected);
+        self.heights[j]=height;
+        for &k in &nodes{self.projected[k]=self.node(k)}
+        let new=sum(&self.projected);
+        Ok(([old,new],HeightRayWork{nodes:nodes.len() as u64,segments:2*segments.len() as u64}))
+    }
+}
+#[cfg(test)]
+mod height_tests{
+    use super::*;
+    #[test] fn folded_and_flat_segments_preserve_mass(){
+        let c=HeightRayChart::new(vec![0,4,0,4,0],4,1).unwrap();
+        let (m,_)=c.mass(-100,100,1024).unwrap();
+        assert_eq!(m,[4096,4096]);
+        // A collapsed segment has complete flux in exactly one bin.
+        assert_eq!(HeightRayChart::segment(2,2,2,3,1024),[1024,1024]);
+        assert_eq!(HeightRayChart::segment(2,2,1,2,1024),[0,0]);
+    }
+    #[test] fn local_height_edit_matches_cold_bin_mass(){
+        let initial=vec![0,5,3,2,8,9,2,0,1];
+        for j in 0..initial.len(){
+            let mut c=HeightRayChart::new(initial.clone(),4,2).unwrap();
+            let (old,_)=c.mass(-2,19,1024).unwrap();
+            let ([removed,added],w)=c.edit_height(j,7,-2,19,1024).unwrap();
+            let mut next=initial.clone();next[j]=7;
+            let cold=HeightRayChart::new(next,4,2).unwrap();
+            assert_eq!(c.projected(),cold.projected());
+            assert_eq!([old[0]-removed[0]+added[0],old[1]-removed[1]+added[1]],
+                cold.mass(-2,19,1024).unwrap().0);
+            assert!(w.nodes<=2&&w.segments<=8);
+        }
+    }
+}
