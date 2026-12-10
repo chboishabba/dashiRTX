@@ -138,6 +138,23 @@ pub struct HeightRayChart {
     // y_i = base*i + gain*(h_{i+1}-h_{i-1}), clamped endpoint slopes.
     base:i64,gain:i64,projected:Vec<i128>,
 }
+/// Retains old/new segment endpoints once, so all affected detector
+/// bins may consume the same edit. Bound to this owner/edit by caller;
+/// not yet a versioned cross-owner presentation packet.
+#[derive(Clone,Debug,Default)]
+pub struct HeightRayDelta{changed:Vec<([i128;2],[i128;2])>}
+impl HeightRayDelta{
+    pub fn bin(&self,l:i128,h:i128,scale:u64)->R<([[u128;2];2],HeightRayWork)>{
+        HeightRayChart::validate_bin(l,h,scale)?;
+        let mut old=[0,0];let mut new=[0,0];
+        for &(a,b) in &self.changed{
+            let x=HeightRayChart::segment(a[0],a[1],l,h,scale);
+            let y=HeightRayChart::segment(b[0],b[1],l,h,scale);
+            for k in 0..2{old[k]+=x[k];new[k]+=y[k];}
+        }
+        Ok(([old,new],HeightRayWork{nodes:0,segments:2*self.changed.len() as u64}))
+    }
+}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub struct HeightRayWork{pub nodes:u64,pub segments:u64}
 impl HeightRayChart {
@@ -167,7 +184,7 @@ impl HeightRayChart {
         let width=(y.min(h)-x.max(l)).max(0) as u128;
         let d=(y-x) as u128;
         let n=width*u128::from(scale);
-        [n/d,n/d+u128::from(n%d!=0)]
+        [n/d,n/d+if n%d==0{0}else{1}]
     }
     fn validate_bin(l:i128,h:i128,scale:u64)->R<()>{
         const LIM:i128=1i128<<64;
@@ -183,20 +200,15 @@ impl HeightRayChart {
         }
         Ok((out,HeightRayWork{nodes:0,segments:(self.projected.len()-1) as u64}))
     }
-    /// Local edit: the central-difference stencil changes at most two
-    /// projected nodes (plus clamped endpoint self dependence). Charge
-    /// the union of adjacent segments, preserve every unchanged term.
-    /// Caller supplies the retained SAME-bin total, obtained from
-    /// mass() or prior successful edits. Do not trust external totals
-    /// as a physical admission certificate. This API returns old/new
-    /// segment sums rather than mutating a caller-provided total.
-    pub fn edit_height(&mut self,j:usize,height:i64,l:i128,h:i128,scale:u64)
-        ->R<([[u128;2];2],HeightRayWork)>{
-        Self::validate_bin(l,h,scale)?;
+    /// Stage one local edit and return a reusable endpoint delta.
+    /// Every dependent segment is identified by the exact stencil.
+    /// Detector-side incidence and multi-owner generation binding
+    /// remain external; a bin sweep is not free.
+    pub fn edit_height(&mut self,j:usize,height:i64)->R<(HeightRayDelta,HeightRayWork)>{
         if j>=self.heights.len()||height.unsigned_abs()>1_000_000_000{
             return Err("height edit range")
         }
-        if self.heights[j]==height{return Ok(([[0,0];2],HeightRayWork::default()))}
+        if self.heights[j]==height{return Ok((HeightRayDelta::default(),HeightRayWork::default()))}
         let n=self.heights.len();
         let mut nodes=Vec::new();
         for k in j.saturating_sub(1)..=(j+1).min(n-1){
@@ -208,19 +220,11 @@ impl HeightRayChart {
             if k+1<n{segments.push(k)}
         }
         segments.sort_unstable();segments.dedup();
-        let sum=|p:&[i128]|{
-            let mut out=[0,0];
-            for &k in &segments{
-                let m=Self::segment(p[k],p[k+1],l,h,scale);
-                out[0]+=m[0];out[1]+=m[1];
-            }
-            out
-        };
-        let old=sum(&self.projected);
+        let old:Vec<_>=segments.iter().map(|&k|[self.projected[k],self.projected[k+1]]).collect();
         self.heights[j]=height;
         for &k in &nodes{self.projected[k]=self.node(k)}
-        let new=sum(&self.projected);
-        Ok(([old,new],HeightRayWork{nodes:nodes.len() as u64,segments:2*segments.len() as u64}))
+        let changed=segments.iter().zip(old).map(|(&k,a)|(a,[self.projected[k],self.projected[k+1]])).collect();
+        Ok((HeightRayDelta{changed},HeightRayWork{nodes:nodes.len() as u64,segments:segments.len() as u64}))
     }
 }
 #[cfg(test)]
@@ -239,13 +243,19 @@ mod height_tests{
         for j in 0..initial.len(){
             let mut c=HeightRayChart::new(initial.clone(),4,2).unwrap();
             let (old,_)=c.mass(-2,19,1024).unwrap();
-            let ([removed,added],w)=c.edit_height(j,7,-2,19,1024).unwrap();
+            let (delta,w)=c.edit_height(j,7).unwrap();
+            let ([removed,added],bw)=delta.bin(-2,19,1024).unwrap();
             let mut next=initial.clone();next[j]=7;
             let cold=HeightRayChart::new(next,4,2).unwrap();
             assert_eq!(c.projected(),cold.projected());
             assert_eq!([old[0]-removed[0]+added[0],old[1]-removed[1]+added[1]],
                 cold.mass(-2,19,1024).unwrap().0);
-            assert!(w.nodes<=2&&w.segments<=8);
+            assert!(w.nodes<=2&&w.segments<=4&&bw.segments<=8);
+            for (l,h) in [(-100,-2),(19,100)]{
+                let before=HeightRayChart::new(initial.clone(),4,2).unwrap().mass(l,h,1024).unwrap().0;
+                let ([removed,added],_)=delta.bin(l,h,1024).unwrap();
+                assert_eq!([before[0]-removed[0]+added[0],before[1]-removed[1]+added[1]],cold.mass(l,h,1024).unwrap().0);
+            }
         }
     }
 }
