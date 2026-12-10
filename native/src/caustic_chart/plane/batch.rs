@@ -179,15 +179,29 @@ mod tests{
 pub struct LatticeWork{
     pub index_links:usize,pub groups:usize,pub source_nodes:usize,
     pub row_visits:usize,pub key_visits:usize,pub accepted:usize,
-    pub leaf_pairs:usize,pub optical:PlaneWork,
+    pub leaf_pairs:usize,pub refined_facets:usize,pub optical:PlaneWork,
 }
 impl LatticeWork{
-    pub fn steps(&self)->usize{self.source_nodes+self.row_visits+self.key_visits+
+    pub fn steps(&self)->usize{self.source_nodes+self.row_visits+self.key_visits+self.refined_facets+
         self.optical.root_guards+self.optical.clip_steps+self.optical.subdivision_nodes}
 }
 impl PlaneDetector{
     pub fn observe_lattice(&self,keys:&[[i128;2]],pitch:i128,budget:usize)->R<(Vec<Flux>,LatticeWork)>{
+        self.observe_lattice_at(keys,pitch,self.projection_scale,budget)
+    }
+    /// Reproject only opened physical facets at a finer arithmetic
+    /// grid. Coarse hulls remain a complete source support witness.
+    /// Same nodal heights, transmission and source measure. The
+    /// local reprojection cache is shared by all selected demands.
+    pub fn observe_lattice_at(&self,keys:&[[i128;2]],pitch:i128,precision:i128,budget:usize)
+        ->R<(Vec<Flux>,LatticeWork)>{
         use std::collections::BTreeMap;
+        if precision<self.projection_scale||precision>1024||precision%self.projection_scale!=0{
+            return Err("lattice projection precision")
+        }
+        let ratio=precision/self.projection_scale;
+        let (n,dx,depth)=self.surface.extent();
+        let mut fine=BTreeMap::<usize,super::Facet>::new();
         if pitch<=0||pitch>1_000_000_000_000||keys.len()>1_000_000||keys.len()>budget{
             return Err("lattice demand range")
         }
@@ -233,11 +247,18 @@ impl PlaneDetector{
                         w.row_visits+=1;if w.steps()>budget{return Err("lattice row budget")}
                         for (&x,&i) in row.range(x0..=x1){
                             w.key_visits+=1;w.leaf_pairs+=1;
-                            let left=budget.checked_sub(w.source_nodes+w.row_visits+w.key_visits)
-                                .ok_or("lattice integration budget")?;
+                            let query=rect(x,y).map(|v|v.map(|t|t*ratio));
                             for j in [2*cell,2*cell+1]{
                                 w.optical.facets+=1;
-                                let v=self.integrate(self.facets[j],rect(x,y),&mut w.optical,left)?;
+                                let facet=if ratio==1{self.facets[j]}else if let Some(&f)=fine.get(&j){f}
+                                else{
+                                    w.refined_facets+=1;if w.steps()>budget{return Err("lattice refinement budget")}
+                                    let f=super::Facet::new(n,j,dx,depth,&self.heights,self.a,self.b,precision)?;
+                                    fine.insert(j,f);f
+                                };
+                                let left=budget.checked_sub(w.source_nodes+w.row_visits+w.key_visits+w.refined_facets)
+                                    .ok_or("lattice integration budget")?;
+                                let v=self.integrate(facet,query,&mut w.optical,left)?;
                                 for k in 0..2{out[i][k]+=v[k];}
                             }
                         }
