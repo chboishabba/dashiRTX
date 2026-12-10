@@ -496,7 +496,7 @@ pub struct OrientedSceneWork {pub acquired:usize,pub refreshed:usize,
     pub dirty_scan_terms:usize,pub refresh_scan_terms:usize,pub priority_scan_terms:usize,
     pub sweep_nodes:usize,pub cut_inventory_scans:usize,pub field_writes:usize,
     pub reverse_notifications:usize,pub reverse_links_added:usize,pub reverse_links_removed:usize,
-    pub stable_row_hits:usize,pub priority_pops:usize}
+    pub stable_row_hits:usize,pub priority_pops:usize,pub pending_candidates:usize}
 impl OrientedSceneWork{
     fn accumulate(&mut self,b:Self){
         self.acquired+=b.acquired;self.refreshed+=b.refreshed;self.opened+=b.opened;
@@ -508,14 +508,15 @@ impl OrientedSceneWork{
         self.field_writes+=b.field_writes;
         self.reverse_notifications+=b.reverse_notifications;self.reverse_links_added+=b.reverse_links_added;
         self.reverse_links_removed+=b.reverse_links_removed;self.stable_row_hits+=b.stable_row_hits;
-        self.priority_pops+=b.priority_pops;
+        self.priority_pops+=b.priority_pops;self.pending_candidates+=b.pending_candidates;
     }
 }
 #[derive(Clone,Copy,Debug,Default)]
 pub struct OrientedSceneRevisionWork{pub recertified_pairs:usize,pub retained_pairs:usize,
     pub dirty_terms:usize,pub kernel_cells:usize,pub blocker_tests:usize,
     pub transported_nodes:usize,pub pair_scan:usize,pub term_scan:usize,
-    pub angular_cells_discarded:usize,pub copied_occluders:usize,pub certificate_entries:usize}
+    pub angular_cells_discarded:usize,pub copied_occluders:usize,pub certificate_entries:usize,
+    pub revision_pending_rows:usize}
 /// Checked positive diagonal scaling of the complete root comparison.
 #[derive(Clone,Debug)]
 struct SceneCertificate{q:I,weights:Vec<I>,row_upper:Vec<I>,caps:Vec<I>,matrix:Vec<Vec<I>>,
@@ -734,6 +735,10 @@ impl OrientedSceneResident {
     /// A complete two-child cover inherits the same physical field.
     /// Source cuts referencing the parent remain valid and can open it.
     pub fn refine(&mut self,id:usize)->R<[usize;2]>{
+        self.refine_counted(id).map(|(children,_)|children)
+    }
+    pub fn refine_counted(&mut self,id:usize)->R<([usize;2],OrientedSceneWork)>{
+        let mut w=OrientedSceneWork::default();
         let p=*self.nodes.get(id).ok_or("scene node")?;
         if p.children.is_some()||self.nodes.len()+2>self.node_limit{return Err("scene split limit")}
         let [a,b]=split(p.domain)?.ok_or("scene indivisible domain")?;
@@ -742,12 +747,12 @@ impl OrientedSceneResident {
             surface:p.surface,domain,parent:Some(id),children:None,field:p.field});}
         self.nodes[id].children=Some(children);
         if let Some(c)=self.cuts.remove(&id){
-            for j in c.terms.keys(){self.remove_link(*j,id);}
+            for j in c.terms.keys(){self.remove_link(*j,id);w.reverse_links_removed+=1;}
         }
         self.pending.remove(&id);
         // Existing terms naming this source become eligible to open.
-        self.notify_source(id);
-        self.angular.remove(&id);Ok(children)
+        w.reverse_notifications+=self.notify_source(id);
+        self.angular.remove(&id);Ok((children,w))
     }
     /// Resume the receiver's complete forest cut. Budget counts newly
     /// acquired terms (including root terms on a cold row); refreshes
@@ -848,13 +853,29 @@ impl OrientedSceneResident {
             let need=self.roots.len()-1;
             if !self.cuts.contains_key(&id){
                 if per_row<need{continue}
-                total.cut_inventory_scans+=self.cuts.len();
                 if self.retained_terms()+need>self.term_limit{continue}
             }
             let (_,w)=self.tighten(id,per_row,tolerance)?;
             total.accumulate(w);rows+=1;
         }
         Ok((rows,total))
+    }
+    /// Process only already resident rows explicitly notified by a
+    /// changed source or physical revision. Bounded snapshot; a row
+    /// notified again during the pass remains queued. Explicit fair
+    /// sweeps are still needed for cold rows and optional refinement.
+    pub fn advance_pending(&mut self,max_rows:usize,per_row:usize,tolerance:i128)
+        ->R<(usize,OrientedSceneWork)>{
+        if max_rows>4096||per_row>8191||tolerance<0{return Err("scene pending budget")}
+        let ids=self.pending.iter().take(max_rows).copied().collect::<Vec<_>>();
+        let mut work=OrientedSceneWork::default();let mut rows=0;
+        for id in ids{
+            work.pending_candidates+=1;
+            if !self.row_budget_ready(id,per_row){continue}
+            let (_,w)=self.tighten(id,per_row,tolerance)?;
+            work.accumulate(w);rows+=1;
+        }
+        Ok((rows,work))
     }
     /// Four-hop reverse influence on normalized root coordinates.
     /// This is a bounded ordering heuristic, NOT a certified error
@@ -1105,6 +1126,7 @@ impl OrientedSceneResident {
         let epoch=self.field_epoch.checked_add(1).ok_or("scene field epoch")?;
         let fields=self.transport_fields(&materials,&cert,&defect)?;
         for (n,f) in self.nodes.iter_mut().zip(fields){n.field=f;}
+        self.pending.extend(self.cuts.keys().copied());
         self.surfaces=materials;self.certificate=cert;self.generation=generation;self.field_epoch=epoch;Ok(())
     }
 
@@ -1192,6 +1214,7 @@ impl OrientedSceneResident {
         self.blockers=blockers;self.regions=regions;self.root_mass=root_mass;
         work.angular_cells_discarded=self.angular.values().map(|c|c.cells.len()).sum();
         self.angular.clear();
+        work.revision_pending_rows=self.cuts.len();self.pending.extend(self.cuts.keys().copied());
         self.certificate=cert;self.generation=generation;self.field_epoch=epoch;Ok(work)
     }
 }
