@@ -12,7 +12,7 @@ pub struct BatchWork{
     pub build_nodes:usize,pub build_visits:usize,pub sort_comparisons:usize,
     pub pairs:usize,pub rejected_pairs:usize,pub accepted_pairs:usize,
     pub source_splits:usize,pub demand_splits:usize,pub leaf_pairs:usize,
-    pub pending_pairs:usize,pub snapshot_nodes:usize,pub optical:PlaneWork,
+    pub pending_pairs:usize,pub peak_pending:usize,pub snapshot_nodes:usize,pub optical:PlaneWork,
 }
 impl BatchWork{
     pub fn steps(&self)->usize{self.pairs+self.optical.root_guards+self.optical.clip_steps+self.optical.subdivision_nodes}
@@ -35,7 +35,7 @@ fn build(tree:&mut Vec<Demand>,items:&mut [(usize,Rect)],w:&mut BatchWork,budget
     let c=items.iter().map(|x|x.1).reduce(common).unwrap();
     let (children,index)=if items.len()==1{(None,Some(items[0].0))}
     else{
-        let k=usize::from(h[1][1]-h[1][0]>h[0][1]-h[0][0]);
+        let k=(h[1][1]-h[1][0]>h[0][1]-h[0][0]) as usize;
         items.sort_unstable_by(|a,b|{w.sort_comparisons+=1;
             (a.1[k][0]+a.1[k][1],a.0).cmp(&(b.1[k][0]+b.1[k][1],b.0))});
         if w.build_visits+w.sort_comparisons>budget{return Err("batch demand sort budget")}
@@ -79,7 +79,7 @@ impl BatchPull{
     /// Earlier completed pairs stay committed to this private cut.
     pub fn advance(&mut self,d:&PlaneDetector,pair_limit:usize,budget:usize)->R<BatchWork>{
         self.check(d)?;
-        let mut w=BatchWork::default();
+        let mut w=BatchWork{peak_pending:self.pending(),..BatchWork::default()};
         let scale=1u128<<(2*d.depth);
         while w.pairs<pair_limit&&w.steps()<budget{
             let Some(&(_,s,q))=self.queue.peek()else{break};
@@ -104,6 +104,8 @@ impl BatchPull{
             }else{w.source_splits+=1;Action::SplitSource};
             // Every task adds an upper once; no mutation until its
             // full action was determined. Upper never grows per leaf.
+            let children=match &action{Action::SplitSource=>source.children.len(),Action::SplitDemand=>2,_=>0};
+            if self.queue.len()-1+children>2_000_000{return Err("batch pending pair cap")}
             self.queue.pop();self.sums[q][1]-=upper;
             match action{
                 Action::Drop=>{},
@@ -111,6 +113,7 @@ impl BatchPull{
                 Action::SplitSource=>{for &child in &source.children{self.enqueue(d,child,q);}},
                 Action::SplitDemand=>{for child in self.tree[q].children.unwrap(){self.enqueue(d,s,child);}},
             }
+            w.peak_pending=w.peak_pending.max(self.pending());
         }
         w.pending_pairs=self.pending();Ok(w)
     }
