@@ -297,3 +297,21 @@ telescoping, covariance or ordinary binary search. Phase constants
 and selected FFT reuse existing Bishop and CORE owners; no fastest
 performance claim. Phasis details in user attachment remain
 unverified, not source adoption.
+
+
+### Eight-paper cross-pollination (2026-12-10)
+
+Full author, source, adoption and remaining-method table in
+[RTX_P0_ROADMAP.md](RTX_P0_ROADMAP.md), "Paper cross-pollination".
+Zhou/Sun/Deng/Zhang retain extended-source caustic design; Sun/Deng/
+Zhang retain double-freeform design; Steinberg/Pharr retain bilinear
+and weakly-local wave tracing; Hong/Duan/Wang/Yuksel/Zeltner/Lin
+retain partitioned SMS; Kern/Brüll/Kastning/Grosch retain Guided
+ReSTIR FG+; Wang/Feng/Li/Zhu retain Cirrus; Braun/Bender/Thuerey
+retain adaptive PF-FLIP; Balty/Duponcheel/Chatelain retain adaptive
+VPM. Local finite weighted detector, paired support, classical
+moment shear, signed power, conditional proposal and conservative
+deposition/reflux identities are not the complete paper methods.
+No copied donor code, no novelty claim for classical identities,
+no performance/physical/kernel promotion. DOI and source attribution
+also registered in respective Agda owners.
