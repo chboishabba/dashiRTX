@@ -18,7 +18,7 @@ fn ratio(x:i128,y:i128)->I{I::ratio(x,y).expect("demo rational")}
 fn blocker(x:i64)->Surface{
     Surface{id:99,axis:2,bounds:Box3{lo:[x,4,3],hi:[x+4,8,3]},material:Material::Opaque}
 }
-fn scene(band:usize)->R<OrientedSceneResident>{
+fn scene(band:usize,blocker_x:i64)->R<OrientedSceneResident>{
     let patches=[
         OrientedPatch::new([0,0,0],[12,0,0],[0,12,0])?,
         OrientedPatch::new([0,13,1],[12,0,0],[0,0,8])?,
@@ -33,7 +33,7 @@ fn scene(band:usize)->R<OrientedSceneResident>{
         patch,emission:if j==4{ratio(1,2)}else{i(0)},
         reflectance:ratio(rho[j][band],8)
     }).collect();
-    Ok(OrientedSceneResident::new_first_hit(surfaces,vec![blocker(4)],31,256,8192)?)
+    Ok(OrientedSceneResident::new_first_hit(surfaces,vec![blocker(blocker_x)],31,256,8192)?)
 }
 fn ppm(path:&Path,pixels:&[[u8;3]])->R<()>{
     let mut bytes=format!("P6\n{} {}\n255\n",W,H).into_bytes();
@@ -45,8 +45,9 @@ fn energy(z:I)->R<EnergyInterval>{
     Ok(EnergyInterval::new(u128::try_from(lo)?.checked_mul(SCALE as u128).ok_or("energy overflow")?,
         u128::try_from(hi)?.checked_mul(SCALE as u128).ok_or("energy overflow")?)?)
 }
-fn render(out:&Path,name:&str,scenes:&[OrientedSceneResident],obs:&Cie1931Observer)->R<()>{
+fn render(out:&Path,name:&str,scenes:&[OrientedSceneResident],obs:&Cie1931Observer)->R<Vec<Option<[u8;3]>>>{
     let mut accepted=Vec::new();let mut preview=Vec::new();let mut status=Vec::new();
+    let mut admitted=Vec::new();
     let mut counts=[0usize;4]; // accepted, spectral unresolved, geometric unresolved, escape/absorbed
     for y in 0..H{for x in 0..W{
         let tx=ratio(18*(2*x+1) as i128,2*W as i128).sub(i(3))?;
@@ -74,13 +75,16 @@ fn render(out:&Path,name:&str,scenes:&[OrientedSceneResident],obs:&Cie1931Observ
             _=>([0,0,0],[0,0,0],[80,80,80],3),
         };
         accepted.push(a);preview.push(p);status.push(m);counts[k]+=1;
+        // Compare actual surface code only; a black escape pixel does
+        // not count as a spectral admission.
+        admitted.push(if k==0{Some(a)}else{None});
     }}
     ppm(&out.join(format!("{name}_admitted.ppm")),&accepted)?;
     ppm(&out.join(format!("{name}_preview.ppm")),&preview)?;
     ppm(&out.join(format!("{name}_status.ppm")),&status)?;
     println!("{name}: accepted={} spectral_unresolved={} geometry_unresolved={} escape_or_absorbed={}",
         counts[0],counts[1],counts[2],counts[3]);
-    Ok(())
+    Ok(admitted)
 }
 fn refine(s:&mut OrientedSceneResident)->R<()>{
     let roots=s.roots().to_vec();
@@ -101,18 +105,32 @@ fn main()->R<()>{
     let out=std::env::args().nth(1).unwrap_or_else(||"oriented_demo".into());
     let out=Path::new(&out);fs::create_dir_all(out)?;
     let clock=Instant::now();
-    let mut scenes=(0..3).map(scene).collect::<R<Vec<_>>>()?;
+    let mut scenes=(0..3).map(|j|scene(j,4)).collect::<R<Vec<_>>>()?;
     let obs=Cie1931Samples::bundled()?.compile(CieSupport::PointSamples,&[])?;
-    render(out,"00_coarse",&scenes,&obs)?;
+    let coarse=render(out,"00_coarse",&scenes,&obs)?;
     for s in &mut scenes{refine(s)?;}
-    render(out,"01_refined",&scenes,&obs)?;
+    let refined=render(out,"01_refined",&scenes,&obs)?;
+    for (a,b) in coarse.iter().zip(&refined){
+        if a.is_some()&&a!=b{return Err("same-scene admission lost or changed".into())}
+    }
     for s in &mut scenes{
         let w=s.edit_blocker(0,Some(blocker(7)),31)?;
         println!("edit: pairs={} retained={} dirty={} transported={}",
             w.recertified_pairs,w.retained_pairs,w.dirty_terms,w.transported_nodes);
         for _ in 0..4{s.advance(10,16,0)?;}
     }
-    render(out,"02_moved",&scenes,&obs)?;
+    let moved=render(out,"02_moved",&scenes,&obs)?;
+    let mut cold=(0..3).map(|j|scene(j,7)).collect::<R<Vec<_>>>()?;
+    for s in &mut cold{refine(s)?;}
+    let reference=render(out,"03_moved_cold",&cold,&obs)?;
+    let mut common=0;
+    for (a,b) in moved.iter().zip(&reference){
+        if let (Some(a),Some(b))=(a,b){
+            if a!=b{return Err("warm/cold admitted code mismatch".into())}
+            common+=1;
+        }
+    }
+    println!("warm/cold common admitted surface pixels={common} (zero is inconclusive)");
     println!("elapsed_ms={} (CPU demo, not matched-quality GPU benchmark)",clock.elapsed().as_millis());
     Ok(())
 }
