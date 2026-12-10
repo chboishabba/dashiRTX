@@ -18,6 +18,7 @@ pub struct Lens{pub focus:i64,pub samples:Vec<PupilSample>}
 pub struct CameraWork{
     pub layout_links:usize,pub unique_demands:usize,pub demand_reuses:usize,
     pub support_ranges:usize,pub support_links:usize,pub reverse_links:usize,
+    pub support_candidates:usize,pub support_sweep_visits:usize,
     pub region_visits:usize,pub clip_steps:usize,pub root_guards:usize,
     pub subdivision_nodes:usize,pub queried_demands:usize,pub colour_pixels:usize,
     pub frame_writes:usize,pub primary_ray_tests:u64,
@@ -28,7 +29,7 @@ impl CameraWork{
     }
 }
 struct Layout{
-    pitch:i128,bases:Vec<Key>,weights:Vec<u64>,total:u128,
+    pitch:i128,bases:Vec<Key>,total:u128,
     rows:Vec<Vec<(Key,u64)>>,reverse:BTreeMap<Key,Vec<usize>>,
 }
 impl Layout{
@@ -77,29 +78,70 @@ impl Layout{
             rows.push(row);
         }}
         w.unique_demands=reverse.len();
-        Ok(Self{pitch,bases,weights,total,rows,reverse})
+        Ok(Self{pitch,bases,total,rows,reverse})
     }
     fn rect(&self,key:Key)->[[i128;2];2]{
         [[key[0],key[0]+self.pitch],[key[1],key[1]+self.pitch]]
     }
     fn dirty(&self,c:Camera,p:&super::PlanePatch,budget:usize,w:&mut CameraWork)->R<BTreeSet<Key>>{
-        let mut out=BTreeSet::new();
+        // Rectangles on the same translated pixel lattice may share
+        // exact source demands, even across different pupil samples.
+        // Group by residue, then union rectangles BEFORE enumerating keys.
+        let mut groups=BTreeMap::<Key,Vec<[i128;4]>>::new();
         for &(old,new) in &p.support{for hull in [old,new]{for &b in &self.bases{
             w.support_ranges+=1;
             if w.support_ranges>budget{return Err("camera support range budget")}
             let span=|k:usize,n:usize|{
                 let lo=(hull[k][0]-b[k]).div_euclid(self.pitch).clamp(0,n as i128);
                 let hi=((hull[k][1]-b[k]).div_euclid(self.pitch)+1).clamp(0,n as i128);
-                (lo as usize,hi as usize)
+                (lo+b[k].div_euclid(self.pitch),hi+b[k].div_euclid(self.pitch))
             };
             let (x0,x1)=span(0,c.width);let(y0,y1)=span(1,c.height);
-            let count=(x1-x0)*(y1-y0);
-            w.support_links=w.support_links.checked_add(count).ok_or("camera support links")?;
-            if w.support_links>budget{return Err("camera support link budget")}
-            for y in y0..y1{for x in x0..x1{
-                out.insert([b[0]+self.pitch*x as i128,b[1]+self.pitch*y as i128]);
-            }}
+            let count=((x1-x0)*(y1-y0)) as usize;
+            w.support_candidates=w.support_candidates.checked_add(count).ok_or("camera support candidates")?;
+            if count!=0{groups.entry(b.map(|v|v.rem_euclid(self.pitch))).or_default().push([x0,x1,y0,y1]);}
         }}}
+        let mut out=BTreeSet::new();
+        for (residue,rs) in groups{
+            let mut events=BTreeMap::<i128,Vec<([i128;2],bool)>>::new();
+            for [x0,x1,y0,y1] in rs{
+                events.entry(y0).or_default().push(([x0,x1],true));
+                events.entry(y1).or_default().push(([x0,x1],false));
+            }
+            let mut active=BTreeMap::<[i128;2],usize>::new();
+            let mut prev=None;
+            for (y,changes) in events{
+                if let Some(y0)=prev{
+                    let mut merged:Vec<[i128;2]>=vec![];
+                    for &[a,b] in active.keys(){
+                        w.support_sweep_visits+=1;
+                        if w.support_sweep_visits>budget{return Err("camera support sweep budget")}
+                        if let Some(last)=merged.last_mut(){
+                            if a<=last[1]{last[1]=last[1].max(b);continue}
+                        }
+                        merged.push([a,b]);
+                    }
+                    for [a,b] in merged{
+                        let count=usize::try_from((y-y0)*(b-a)).map_err(|_|"camera support area")?;
+                        w.support_links=w.support_links.checked_add(count).ok_or("camera support links")?;
+                        if w.support_links>budget{return Err("camera support link budget")}
+                        for j in y0..y{for i in a..b{
+                            out.insert([residue[0]+self.pitch*i,residue[1]+self.pitch*j]);
+                        }}
+                    }
+                }
+                for (span,add) in changes{
+                    w.support_sweep_visits+=1;
+                    if w.support_sweep_visits>budget{return Err("camera support sweep budget")}
+                    if add{*active.entry(span).or_default()+=1;}
+                    else{
+                        let n=active.get_mut(&span).ok_or("camera support event")?;
+                        *n-=1;if *n==0{active.remove(&span);}
+                    }
+                }
+                prev=Some(y);
+            }
+        }
         Ok(out)
     }
 }
@@ -115,6 +157,7 @@ fn acquire(d:&PlaneDetector,l:&Layout,key:Key,budget:usize,w:&mut CameraWork)->R
 /// relative receiver irradiance. Include Lambertian albedo/pi, lens
 /// throughput and exposure in this calibration; no implicit adaptation.
 /// Achromatic geometry and equal ideal pixel/pupil response only.
+#[derive(Clone,Copy)]
 pub struct ReceiverSpectrum{xyz:[EnergyInterval;3]}
 impl ReceiverSpectrum{
     pub fn new(bins:&[u64],den:u128)->R<Self>{
