@@ -2013,3 +2013,81 @@ rather than treating the five-patch demo as general geometry.
 Maintain the original rate-compute-distortion ledger including
 model/side info, signed innovations, transmitted bytes, actual
 memory and amortized costs. No SLR changes, CI or native/GPU execution.
+
+
+## Reverse source incidence and resident regional camera — 2026-12-10
+
+d1c46bb9 maintains one reverse (source node, receiver row) link per
+active source term, with a constant-time logical term-count read.
+Opening a source term stages the removal of its parent and insertion
+of its children; transient staged links cancel. Retiring a receiver
+cut removes all its links. Source topology changes and changed field
+hulls (including ancestor hulls) notify their actual subscribers.
+The current generation, pending membership and available split
+reservation determine the stable row fast path: zero cut copies,
+zero term scans and zero new acquisitions when no work is needed.
+A pending row still clones and scans its complete cut. A per-query
+ordered split queue avoids rescanning it at every split. This is
+not yet a persistent per-term dirty queue or a transactional
+in-place cut update.
+
+fb3adc41/3fff3047 add bounded pending-row processing; fair sweeps
+remain necessary for cold and optional refinement. A physical
+revision seeds all retained rows, so no local-revision closure
+claim. Pending budget inspection scans dirty flags and is counted.
+Topology refinement reports link removals/notifications. Ordered
+set operations, node visits and link storage count separately.
+The material edit API still does not return a full work receipt;
+refining a receiver also retires its angular cut (discarded-cell
+count not yet exposed on the split receipt).
+
+df25dc62 adds a persistent binary TileResident to the restricted
+fixed-camera demo, not yet the general Frame/ResidentView owner.
+Retained leaves cache first-hit geometry and spectral outcomes.
+Static replay consumes existing receipts, without new first-hit
+or CIE calls, and still visits the tree and writes dense output.
+An admitted code remains true under same-witness field tightening.
+Spectral refusal is retried after the field epoch changes. Physical
+revision invalidates colour by generation. Old/new blocker miss
+certificates (314febce) can exclude an entire camera subtree from
+geometry reopening; ambiguous support descends to its leaves.
+The tree does not yet coarsen or have a source-field-to-tile reverse
+index; all colour receipts are reconsidered after physical edits.
+The camera owner assumes the same fixed camera, three bands with
+the same geometry and its explicit edit stream; not a general
+cross-owner receipt protocol. Dense materialization is still
+Theta(n), and tree visits may be Theta(n). Blocker guard worst case
+visits the entire retained tree; spatially localized misses can
+make it much cheaper. Counts are actual logical counters when
+native demo runs, not current timing evidence.
+
+223e888a integrates counted split/reverse inventory, indexed warm
+pending passes plus fair passes, static tile replay and warm/cold
+tile checks in the existing demo. Common admitted code equality
+does not establish matched coverage; zero common remains inconclusive.
+No new native image or GPU result was produced.
+
+Executed independent integer model 527a8033
+(native/tests/rtx_reverse_tile_model.mjs; fetched blob
+cce25dd76a1674e7465e420a02d960cfc93949fc):
+40 incidence fixtures, 8000 source/topology mutations, 256 rows
+and 128 sources per fixture; 2048000 dense row discovery checks
+versus 126500 reverse notifications, 1914160 stable row replays,
+16000 link mutations. 100 separate one-dimensional screen support
+fixtures, 4096 leaves each: 409600 flat leaf tests vs 17528 binary
+guard visits, 2106 excluded subtrees. All 2056100 assertions passed.
+The fixed deterministic synthetic topology and 1D interval support
+are not scene distributions, actual optical guard counts, timing,
+or a native/compiler receipt. Reference fold for pending rows
+is deliberately dense; only stable replay equality and reverse
+membership are tested, not a sparse within-row solver.
+
+Next P0: per-term dirty incidence and staged in-place updates;
+share geometry metadata across bands/pairs; inverse blocker
+support discovery over physical interactions (currently scans all
+root pairs/terms and clears all angular cuts); local signed field
+majorants and source-domain-to-image dependencies; coarsening
+and actual Frame/ResidentView patch presentation. Compile and run
+D0-D2 before claiming native acceptance; run warm/cold at matched
+coverage and report actual memory/traffic/time on the target.
+No SLR changes, CI, native compiler or GPU execution.
