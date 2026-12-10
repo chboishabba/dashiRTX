@@ -282,3 +282,37 @@ Native example unexecuted here. [Batch reference](tests/plane_batch_reference.py
 and [inspected progressive visual](tests/plane_batch.svg) are
 locally executed/inspected and hash-verified. No native/continuum
 acceptance or timing claim.
+
+
+### D0–D3 local acceptance entry point
+
+Run from the RTX checkout, with the existing native Rust toolchain
+and local sibling dashiCORE checkout. No network access or CI is
+used. See [qualification driver](qualify_native.py) and
+[controlling roadmap](../RTX_P0_ROADMAP.md).
+
+    python3 native/qualify_native.py --out /tmp/rtx-native-qualification-01
+
+Choose a fresh output directory for every run; previous evidence is
+never treated as a successful retry. Default per-stage timeout is
+90 seconds (override explicitly with --timeout if necessary). Build
+cache persists in the regular local Cargo target directories.
+The driver checkpoints report.json, records logs and, where GNU
+time exists, whole-process resource measurements. Both CPU demos
+write their actual PPM images into the report directory. A missing
+local CORE checkout does not prevent standalone camera execution,
+but prevents the complete combined gate from passing.
+
+D1 requires real nonempty admission; D2 checks 90% of confirmed-lit
+plus uncertain camera support and 90% of geometrically resolved
+room surfaces, excluding dark or escape as appropriate. D3 checks
+scalar and cold camera replay, precision restore, static zero
+acquisition/copies and nonvacuous matched room coverage. It does
+not assert a speedup. Inspect native images, status masks, logs and
+configuration before claiming performance. A nonzero exit or
+incomplete report is not acceptance. Driver self-test:
+python3 native/qualify_native.py --self-test.
+
+Current environment preflight: cargo/rustc unavailable; D0
+blocked and D1–D3 unexecuted. Independent numerical references
+remain verified, not native evidence.
