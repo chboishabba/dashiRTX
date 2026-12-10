@@ -871,6 +871,7 @@ impl OrientedSceneResident {
         let mut work=OrientedSceneWork::default();let mut rows=0;
         for id in ids{
             work.pending_candidates+=1;
+            work.dirty_scan_terms+=self.cuts.get(&id).map_or(0,|c|c.terms.len());
             if !self.row_budget_ready(id,per_row){continue}
             let (_,w)=self.tighten(id,per_row,tolerance)?;
             work.accumulate(w);rows+=1;
