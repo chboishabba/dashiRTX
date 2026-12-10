@@ -9,6 +9,7 @@ type Point=[i128;2];
 type Triangle=[Point;3];
 mod clip;
 mod region;
+pub mod camera;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum IntegrationMethod{CheckedClip,Dyadic}
 
@@ -137,6 +138,9 @@ pub struct PlaneWork{
 pub struct PlanePatch{
     pub owner:u64,pub parent:u64,pub generation:u64,
     pub changes:Vec<(usize,[u128;2])>,pub work:PlaneWork,
+    // Complete old/new conservative support of changed optical facets.
+    // Private producer-owned; selected consumers do not trust caller masks.
+    support:Vec<([[i128;2];2],[[i128;2];2])>,
 }
 /// Same owner/immediate-predecessor discipline as WaterDetector and
 /// Frame. One fixed detector, one physical mode owner. All semantic
@@ -301,7 +305,7 @@ impl PlaneDetector{
         // parameters: exact same address needs no sample or facet scan.
         if time==self.time{
             let patch=PlanePatch{owner:self.owner,parent:self.generation,generation:next,
-                changes:vec![],work:PlaneWork{retained_terms:self.term_count,..PlaneWork::default()}};
+                changes:vec![],work:PlaneWork{retained_terms:self.term_count,..PlaneWork::default()},support:vec![]};
             self.generation=next;self.last=Some(patch.clone());return Ok(patch)
         }
         let (n,dx,h)=self.surface.extent();
@@ -347,11 +351,16 @@ impl PlaneDetector{
         }
         let (regions,visits)=self.regions.affected(edits.iter().map(|v|v.0),budget)?;
         work.region_nodes=visits;work.region_refreshes=regions.len();
+        let hull=|f:Facet|std::array::from_fn(|k|{
+            [f.p.iter().map(|v|v[k]).min().unwrap()-f.e,
+             f.p.iter().map(|v|v[k]).max().unwrap()+f.e]
+        });
+        let support=edits.iter().map(|(i,f,_)|(hull(self.facets[*i]),hull(*f))).collect();
         for (i,f,row) in edits{self.facets[i]=f;self.terms[i]=row;}
         self.regions.refresh(regions,&self.facets);
         self.term_count=term_count;work.retained_terms=term_count;
         for &(i,v) in &changes{self.masses[i]=v;}
-        let patch=PlanePatch{owner:self.owner,parent:self.generation,generation:next,changes,work};
+        let patch=PlanePatch{owner:self.owner,parent:self.generation,generation:next,changes,work,support};
         self.heights=heights;self.time=time;self.generation=next;self.last=Some(patch.clone());
         Ok(patch)
     }
