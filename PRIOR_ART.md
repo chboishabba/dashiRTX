@@ -253,3 +253,26 @@ dirty propagation, binary subdivision or sparse scene updates in
 general. Existing hierarchical radiosity and virtual geometry
 attribution retained. Synthetic discovery counts do not establish
 physical-scene or matched-fidelity runtime optimality.
+
+
+### Observer-conditioned bokeh, edge optics and delta presentation (2026-12-10)
+
+Thin-lens depth of field, finite aperture integration, pupil diffraction
+and straightedge Fresnel diffraction are classical. Controls:
+PBRT v4 Projective Camera Models
+https://www.pbr-book.org/4ed/Cameras_and_Film/Projective_Camera_Models ;
+MIT Foundations of Computer Vision, Lenses https://visionbook.mit.edu/lenses.html ;
+NIST DLMF 7.SB1 https://dlmf.nist.gov/7.SB1 ;
+ITU-R P.526-16 diffraction (separate radio regime)
+https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.526-16-202511-I%21%21TOC-HTM-E.htm .
+Berry-Upstill catastrophe optics DOI 10.1016/S0079-6638(08)70215-4
+already attributed in Agda CatastropheDiffractionNormalFormExact.
+Reuse the original hierarchical and importance-driven radiosity,
+bidirectional path tracing, Nanite, Fourier and delta codec lineage
+above. Adjoint residual estimates are classical numerical analysis;
+new local work is the shared observer-relative chart/receipt and
+signed residual reopening across geometry, aperture, material,
+wave transport and resident patches. No novelty claim for bokeh,
+defocus, diffraction, adjoints or temporal patch updates themselves.
+Specific earlier radar edge-refractance donor remains unlocated;
+no claim that radio and optical physical boundary solutions coincide.
