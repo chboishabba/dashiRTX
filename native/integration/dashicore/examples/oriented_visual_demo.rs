@@ -108,6 +108,68 @@ fn render(out:&Path,name:&str,scenes:&[OrientedSceneResident],obs:&Cie1931Observ
         counts[0],counts[1],counts[2],counts[3]);
     Ok(admitted)
 }
+/// Actual regional camera consumer: one enclosing ray bundle for
+/// all pixel centres in a tile. Admit only a common physical code;
+/// on refusal split the complete tile, including its boundary pixels.
+/// The dense comparator is never input to this acquisition.
+fn render_tiles(out:&Path,scenes:&[OrientedSceneResident],obs:&Cie1931Observer,
+    w:usize,h:usize)->R<Vec<Option<[u8;3]>>>{
+    let clock=Instant::now();
+    let mut stack=vec![(0usize,0usize,w,h)];
+    let mut admitted=vec![None;w*h];
+    let mut pixels=vec![[255,0,255];w*h];
+    let mut mask=vec![[255,0,255];w*h];
+    let mut nodes=0;let mut terminals=0;let mut ray_tests=0;let mut domain_nodes=0;
+    let mut cie_calls=0;let mut filled=0;let mut counts=[0usize;4];
+    while let Some((x,y,x1,y1))=stack.pop(){
+        nodes+=1;
+        let horizontal=|x:usize|->R<I>{Ok(ratio(18*(2*x+1) as i128,2*w as i128).sub(i(9))?)};
+        let vertical=|y:usize|->R<I>{Ok(i(5).sub(ratio(14*(2*y+1) as i128,2*h as i128))?)};
+        let ray=[I::new(horizontal(x)?.endpoints()[0],horizontal(x1-1)?.endpoints()[1])?,
+            i(20),I::new(vertical(y1-1)?.endpoints()[0],vertical(y)?.endpoints()[1])?];
+        let (hit,tests)=scenes[0].first_hit_ray_counted([i(6),i(-10),i(7)],ray)?;
+        ray_tests+=tests;
+        let (code,k)=match hit{
+            FirstHit::Surface{index,domain}=>{
+                let mut energy_bins=vec![EnergyInterval::exact(0);Cie1931Samples::BINS];
+                for (j,s) in scenes.iter().enumerate(){
+                    let (density,visits)=s.observe_domain_counted(index,domain)?;
+                    domain_nodes+=visits;energy_bins[BINS[j]]=energy(density)?;
+                }
+                cie_calls+=1;
+                match obs.admit_d65_srgb(&energy_bins,&[],&[],DEN)?{
+                    Some(c)=>(c,0),None=>([255,0,255],1)
+                }
+            },
+            FirstHit::Unresolved=>([255,0,255],2),
+            _=>([0,0,0],3)
+        };
+        let width=x1-x;let height=y1-y;
+        if (k==1||k==2)&&(width>1||height>1){
+            if width>=height&&width>1{
+                let mid=x+width/2;stack.push((mid,y,x1,y1));stack.push((x,y,mid,y1));
+            }else{
+                let mid=y+height/2;stack.push((x,mid,x1,y1));stack.push((x,y,x1,mid));
+            }
+            continue
+        }
+        terminals+=1;
+        counts[k]+=width*height;
+        for yy in y..y1{for xx in x..x1{
+            let j=yy*w+xx;pixels[j]=code;filled+=1;
+            admitted[j]=if k==0{Some(code)}else{None};
+            mask[j]=match k{0=>[255,255,255],1=>[255,170,0],2=>[255,0,255],_=>[80,80,80]};
+        }}
+    }
+    assert_eq!(filled,w*h);
+    let compute_us=clock.elapsed().as_micros();let write=Instant::now();
+    let bytes=ppm(&out.join("01_refined_tiles_admitted.ppm"),&pixels,w,h)?
+        +ppm(&out.join("01_refined_tiles_status.ppm"),&mask,w,h)?;
+    println!("tile work: pixels={} nodes={nodes} terminals={terminals} ray_candidate_tests={ray_tests} domain_nodes={domain_nodes} cie_calls={cie_calls} filled_pixels={filled} payload_bytes={} file_bytes={bytes} compute_us={compute_us} write_us={} classes={counts:?}",
+        w*h,6*w*h,write.elapsed().as_micros());
+    Ok(admitted)
+}
+
 fn refine(s:&mut OrientedSceneResident)->R<()>{
     let roots=s.roots().to_vec();
     let mut children=Vec::new();
@@ -143,6 +205,17 @@ fn main()->R<()>{
     for (a,b) in coarse.iter().zip(&refined){
         if a.is_some()&&a!=b{return Err("same-scene admission lost or changed".into())}
     }
+    let tiled=render_tiles(out,&scenes,&obs,w,h)?;
+    let mut common_tiles=0;let mut dense_only=0;let mut tile_only=0;
+    for (a,b) in refined.iter().zip(&tiled){
+        match (a,b){
+            (Some(a),Some(b))=>{if a!=b{return Err("dense/tile common code mismatch".into())}common_tiles+=1;},
+            (Some(_),None)=>dense_only+=1,
+            (None,Some(_))=>tile_only+=1,
+            _=>()
+        }
+    }
+    println!("dense/tile surface admission: common={common_tiles} dense_only={dense_only} tile_only={tile_only} (compare coverage before speed)");
     cache=None; // invalidate before physical geometry changes
     let revision=Instant::now();
     for s in &mut scenes{
