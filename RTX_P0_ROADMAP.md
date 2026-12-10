@@ -1892,3 +1892,124 @@ No need to finish all D5 before demonstrating restricted diffuse
 transport. Analytic continuum and Agda acceptance proceed alongside
 native implementation; current finite lemmas not kernel accepted.
 No SLR changes, CI, native compiler or GPU execution.
+
+
+## Demo complexity acceptance — 2026-12-10 (controlling P0 clarification)
+
+The earlier computational-optimality objective remains controlling, not
+superseded by first-image delivery: minimize total geometry discovery,
+compilation, physical interaction, retained state, revision, observer,
+and presentation costs at the SAME declared fidelity. Target
+T_epsilon(n)=O(n+K_epsilon+Delta_epsilon) only under an explicit
+admitted scene family and accounted amortized setup; reusable physical
+acquisition/revision ideally o(n), not a theorem for arbitrary scenes.
+Explicit dense output requires Omega(n) writes. Distinguish compressed
+tile output or resident patch presentation from dense materialization.
+Shannon/MDL measures representation and side-information costs, not
+the computational lower bound on acquiring a physical witness.
+
+### Source audit and current improvements
+
+For S separated patches, B extra blockers, L surface tree nodes,
+P active source terms, A angular cells, n display pixels, J weight
+candidates: initial construction explicitly creates S(S-1) directed
+pairs and copies O(S^2(S+B)) occluder metadata. Each actual pair cell
+may test O(S+B) blockers; acquisition cap does not erase queue or
+arithmetic work. Weighted root certificate O(J S^2), J<=65;
+candidate matrix slots counted (not instruction counts). Row
+tightening clones and scans the active source cut, and still scans
+priority candidates at every source split. Root/cut inventory
+scans, field ancestor publications and sweep nodes also cost work.
+A blocker edit scans all pairs and active pair terms, re-certifies
+root weights and transports every node, clears all angular cuts.
+These are NOT inverse-indexed selective complexity bounds.
+Four-hop influence scoring visits dense root matrices and source
+nodes; this scheduling path is not fully counted by demo row
+receipts. No universal small-frontier or cheap-discovery claim.
+
+2d11f74c replaces repeated angular contribution refolds and linear
+priority scans with exact stored endpoint replacements and ordered
+queue entries, on an immutable current source-field snapshot within
+each probe. A retained starting cut of A cells with k splits performs
+A+2k term evaluations and priority considerations, versus
+A+sum_{j=1}^k(A+j) full term evaluations. Ordered tree queue adds
+O((A+k) log(A+k)) upper bound, plus geometry, source domain visits,
+copying and field publication. No claim about time or convergence.
+Root-cap scan and cut inventory are still repeated per probe.
+Independent executed finite reference b8844673, verified Git blob
+431e90c073e8f49b1044bb4a58993cac96677d8e, 20 seeds per split count:
+
+| Splits | Full term evaluations | Incremental evaluations |
+| ---: | ---: | ---: |
+| 16 | 4420 | 740 |
+| 64 | 48100 | 2660 |
+| 256 | 683620 | 10340 |
+| 1024 | 10598500 | 41060 |
+
+81600 exact assertions passed (full fold equality, truth containment,
+complete witness sum). Synthetic nonnegative integer cells, not
+actual angular scene geometry, native Q40 range, timing or GPU.
+258.1x at 1024 splits is a term-evaluation ratio only.
+
+50683171, 8f775b46 expose cold pair/kernel/blocker/copy and matrix
+slot counts, retained row clone/scan/priority/sweep/root-mass hits,
+revision pair/term scans and discarded angular cells, ancestor writes
+and logical inventory. Angular receipts additionally expose actual
+candidate tests, domain visits, term evaluations and priority entries.
+These count named work only; tree comparisons, allocation, memory
+traffic and instruction counts still require instrumentation.
+93e436a8 separates camera candidate tests, CIE and preview evaluations,
+domain-tree visits, cached hits, file bytes and wall-clock stage
+measurements. Same-scene camera hit cache reused across refinement,
+invalidated wholesale before blocker changes; dense cache O(n).
+f3eb1e7f adds actual regional camera tile admission: interval ray
+bundle over all pixel centres, complete hit-domain field hull and
+same CIE code test. Whole tile only if common code or proven
+escape/absorbed; otherwise binary split to individual pixels.
+No dense oracle input; dense comparator used AFTER acquisition.
+For n pixels at most 2n-1 visited binary nodes; worst-case can cost
+more than dense; no guaranteed sublinear claim. Count terminal
+tiles, bundle candidate tests, CIE calls, domain visits, output
+pixels/bytes, and dense-only/tile-only/common admissions. The current
+tile path is cold each render, does not retain tile hierarchy or
+patch presentation yet. 83cca24f adds separate resolution,
+spatial split depth and angular acquisition budget arguments;
+e47d7778 prints the angular receipt. Higher image resolution alone
+does not refine physical penumbrae. Native source-written, not run.
+
+### Acceptance ladder: complexity is a gate at EVERY stage
+
+D0 compile standalone/integration and Agda locally; record build
+heads and all refusals. D1 actual image with stage-specific work
+receipt; distinguish admitted and diagnostic. D2 jointly sweep
+display resolution (48x32, 96x64, 192x128, 384x256), spatial
+depth and angular budget separately; report geometric/spectral
+coverage over ALL pixels as well as resolved surface denominator,
+common codes and mismatch/refusal counts. Equal admitted coverage
+and same physical chart/units, distortion and output mode before
+timing ratios. Compare dense and region paths including failed
+coarse queries, queue/scan/copy, and file/presentation cost separately.
+Do not equate a larger image with higher optical fidelity.
+D3 retain camera/tile and physical dependency indexes; move blocker,
+light and camera; compare warm vs cold at equal accepted fidelity.
+Charge full old/new incidence discovery, affected dependency
+closure, actual tile/pixel updates, cache capacity/eviction and
+initial build, resident bytes and traffic; measure amortized setup
+over explicit horizon and report static replay separately.
+D4 measure resident Vulkan on RX580 at matched fidelity including
+uploads, dispatches, sync, timestamp queries, allocation and
+presentation. Compare strong ordinary baselines (NVIDIA RTXPT,
+RTXDI and Nanite/Lumen where hardware/semantics appropriate);
+no direct hardware parity claim. D5 expand material models without
+dropping the accounting. No performance acceptance on fewer
+acquisitions alone.
+
+The next actual architectural P0 is persistent regional camera/tile
+and inverse source/receiver/occluder incidence, plus eliminating
+row-cut scan/copy and repeated certificate/geometry metadata work.
+Then share spectral-independent geometry across bands, and integrate
+the existing virtual geometry / Fourier / causal residual owners
+rather than treating the five-patch demo as general geometry.
+Maintain the original rate-compute-distortion ledger including
+model/side info, signed innovations, transmitted bytes, actual
+memory and amortized costs. No SLR changes, CI or native/GPU execution.
