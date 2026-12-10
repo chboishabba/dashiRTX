@@ -185,7 +185,7 @@ fn refine(s:&mut OrientedSceneResident,depth:usize,angular_budget:usize)->R<()>{
     // Explicit angular cell budget; no uncharged first-hit traversal.
     for child in children{
         let a=s.angular_probe(child,angular_budget,0)?;
-        println!("angular: cells={} acquired={} hit_tests={} term_evaluations={} priority_entries={} domain_nodes={} copied_cells={} unresolved={:?}",a.active_cells,a.acquired,a.hit_tests,a.term_evaluations,a.priority_entries,a.domain_nodes,a.copied_cells,a.unresolved_mass.endpoints());
+        println!("angular: {a:?}");
     }
     println!("refine_us={} inventory={:?}",clock.elapsed().as_micros(),s.logical_inventory());
     Ok(())
