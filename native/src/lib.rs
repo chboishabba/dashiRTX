@@ -261,7 +261,7 @@ pub struct FrameDelta{
 }
 static NEXT_OWNER:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
 
-fn shift_overlap(pixels:&mut[Pixel],width:usize,height:usize,dx:i64,dy:i64)->Option<Rect>{
+fn shift_overlap<T:Copy>(pixels:&mut[T],width:usize,height:usize,dx:i64,dy:i64)->Option<Rect>{
     let w=width as i64;let h=height as i64;
     if dx.abs()>=w || dy.abs()>=h{return None;}
     let x0=dx.max(0) as usize;let x1=(w+dx).min(w) as usize;
