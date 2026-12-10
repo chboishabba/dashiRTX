@@ -126,3 +126,17 @@ logical retained storage, output bytes and host times; logical
 inventory is not allocated/device bytes. Compare coverage first.
 Native execution and new higher-resolution images are not yet
 verified. See controlling complexity acceptance in ../RTX_P0_ROADMAP.md.
+
+
+### Resident tile and reverse-dependency demo
+
+The oriented demo retains a binary camera cover across static replay
+and the moved-blocker stage. Old/new blocker misses can preserve
+entire subtrees of geometry, while colour receipts are generation
+gated. Static replay has a separate admitted/status image pair
+and reports ray/CIE reuse; moved warm and moved cold tile codes
+are compared on their common admitted surface pixels. Pending
+resident rows, fair sweeps and reverse link changes are reported
+separately. Dense PPM materialization remains explicit. See the
+controlling roadmap for nonlocal invalidation, remaining scans
+and matched-fidelity acceptance; native output not yet executed.
