@@ -103,3 +103,26 @@ The three-band NumPy finite quadrature reference is only a diagnostic
 target. The controlling [P0 roadmap](../RTX_P0_ROADMAP.md) defines
 the build, first native image, admission quality, persistent
 presentation and Vulkan milestones.
+
+
+### Complexity-aware visual demo arguments
+
+The existing integration example accepts output directory, image
+width, height, spatial split depth (1..4), angular acquisition
+budget (5..1023). Default 48x32, depth 1, budget 31. Example
+after native build acceptance:
+
+    cargo run --release --manifest-path native/integration/dashicore/Cargo.toml --example oriented_visual_demo -- oriented_demo_192 192 128 3 127
+
+Hold physical refinement fixed when sweeping pixel count, then sweep
+physical depth/budget separately. More display samples alone do not
+improve physical shadow resolution. The dense camera hit map survives
+same-scene refinement; blocker changes invalidate it. A separate
+regional tile pass tries a common exact CIE code for a bundle before
+splitting, writes admitted/status images and compares common codes
+with the dense baseline. Unresolved pixels remain explicit.
+Stage receipts print geometry, field, angular, camera, observer,
+logical retained storage, output bytes and host times; logical
+inventory is not allocated/device bytes. Compare coverage first.
+Native execution and new higher-resolution images are not yet
+verified. See controlling complexity acceptance in ../RTX_P0_ROADMAP.md.
