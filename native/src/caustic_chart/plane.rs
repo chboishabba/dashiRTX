@@ -17,12 +17,12 @@ pub enum IntegrationMethod{CheckedClip,Dyadic}
 /// samples and physical time, including phase/rounding error. This
 /// does not certify the floating DispersiveSurface producer.
 #[derive(Clone,Copy,Debug)]
-pub struct SmoothError{dx:i64,depth:i64,map:i128,trans:u128}
+pub struct SmoothError{owner:u64,generation:u64,dx:i64,depth:i64,map:i128,trans:u128}
 impl SmoothError{
     /// Lengths in mesh integer units; hessian_q is an upper bound
     /// on ||D²h|| in inverse length units times Q20. Slope_q bounds
     /// the global smooth gradient norm times Q20, strictly below one.
-    pub fn conditional(dx:i64,depth:i64,height_bound:u64,hessian_q:u64,
+    fn conditional(owner:u64,generation:u64,dx:i64,depth:i64,height_bound:u64,hessian_q:u64,
         nodal_error:u64,slope_q:u64)->R<Self>{
         if !(1..=1_000_000).contains(&dx)||!(1..=1_000_000).contains(&depth)||
             height_bound>=depth as u64||hessian_q>1_000_000_000||
@@ -39,7 +39,7 @@ impl SmoothError{
         // Conservative Fresnel power Lipschitz bound 12 on |p|<=1,
         // derived from denominators >= cos(theta) >= 1/sqrt(2).
         let trans=(12*eg).min(q) as u128;
-        Ok(Self{dx,depth,map,trans})
+        Ok(Self{owner,generation,dx,depth,map,trans})
     }
     pub fn map_radius(self)->i128{self.map}
     pub fn transmission_radius(self)->u128{self.trans}
@@ -245,13 +245,24 @@ impl PlaneDetector{
     pub fn observe_rect(&self,rect:[[i128;2];2],budget:usize)->R<([u128;2],PlaneWork)>{
         self.pull(rect,None,budget)
     }
+    /// Bind supplied analytic evidence to this exact retained world revision.
+    /// Bounds remain conditional, NOT verified properties of the floating
+    /// mode generator. Old tokens are rejected even on a static revision.
+    pub fn conditional_smooth_error(&self,height_bound:u64,hessian_q:u64,
+        nodal_error:u64,slope_q:u64)->R<SmoothError>{
+        let (_,dx,depth)=self.surface.extent();
+        SmoothError::conditional(self.owner,self.generation,dx,depth,
+            height_bound,hessian_q,nodal_error,slope_q)
+    }
     /// Conditional smooth source query. Evidence must apply to every
     /// facet and the same time/length units. No implicit promotion of
     /// rounded modal samples to a certified smooth physical solution.
     pub fn observe_smooth_rect(&self,rect:[[i128;2];2],error:SmoothError,budget:usize)
         ->R<([u128;2],PlaneWork)>{
         let (_,dx,depth)=self.surface.extent();
-        if error.dx!=dx||error.depth!=depth{return Err("smooth chart mismatch")}
+        if error.owner!=self.owner||error.generation!=self.generation||error.dx!=dx||error.depth!=depth{
+            return Err("smooth chart or revision mismatch")
+        }
         self.pull(rect,Some(error),budget)
     }
     fn pull(&self,rect:[[i128;2];2],error:Option<SmoothError>,budget:usize)
@@ -408,7 +419,7 @@ mod region_pull_tests{
         let s=DispersiveSurface::new(9,2000,800000,1e-6,9.81,0.000072,
             vec![SurfaceMode{k:[1,0],amplitude:0.0001,phase:0.0}]).unwrap();
         let e:Vec<i128>=(-8..=18).map(|i|i*2000).collect();
-        let (mut selected,setup)=PlaneDetector::new_selected(s.clone(),0.,3,4,10000).unwrap();
+        let (mut selected,setup)=PlaneDetector::new_selected(s.clone(),0.,3,4,5,10000).unwrap();
         assert!(selected.masses().is_empty());assert_eq!(setup.incidences,0);assert_eq!(setup.clip_steps,0);
         let (mut d,_)=PlaneDetector::new(s,0.,e.clone(),e.clone(),3,4,5,10_000_000).unwrap();
         for t in [0.,0.01]{
@@ -421,9 +432,12 @@ mod region_pull_tests{
             let (_,w)=d.observe_rect([[-100000,100000],[-100000,100000]],10).unwrap();
             assert_eq!(w.region_nodes,1);assert_eq!(w.facets,0);
             assert!(d.observe_rect(rect,0).is_err());
-            let err=SmoothError::conditional(2000,800000,400,2,1,100000).unwrap();
+            let err=d.conditional_smooth_error(400,2,1,100000).unwrap();
+            assert!(selected.observe_smooth_rect(rect,err,100000).is_err());
             let (u,_)=d.observe_smooth_rect(rect,err,100000).unwrap();
             assert!(u[0]<=v[0]&&v[1]<=u[1]);
+            d.advance(t,0).unwrap();
+            assert!(d.observe_smooth_rect(rect,err,100000).is_err());
         }
     }
 }
