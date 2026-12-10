@@ -809,6 +809,7 @@ impl MixedDiffuseSource for super::bounded_oriented::OrientedSurfaceBand{
         Ok((z,h,super::bounded_material::SurfaceSectionWork{
             hierarchy_nodes:w.acquired,hierarchy_splits:w.opened,
             cut_refreshed_terms:w.refreshed,blocker_tests:w.blocker_tests,
+            dependency_rows:w.dependency_rows,
             ..Default::default()
         },more))
     }
