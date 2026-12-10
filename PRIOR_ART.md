@@ -224,3 +224,18 @@ refinement in the original mixed spectral observer. The four-hop
 influence is an acquisition heuristic, not an adjoint error estimate
 or optimality result. Existing hierarchical radiosity attribution
 and explicit native/continuum acceptance boundaries are retained.
+
+
+### First-hit angular cover and visual admission
+
+Classical Lambertian cosine-weighted hemisphere integration,
+first-visible-surface solid-angle change of variables, cube-map
+direction charts, ray-plane intersections and conservative interval
+visibility are established geometric/radiometric methods. Existing
+hierarchical radiosity, PBRT and CIE attribution above retained.
+DASHI-specific integration is exclusive complete angular support
+with retained cuts and a checked joint/weighted row cap, generation-
+safe physical fields and common spectral admission; no invention
+of the underlying rendering equation or cube mapping. The finite
+sampled NumPy visual reference is a diagnostic implementation using
+bundled CIE point samples, not a certified renderer or new optical law.
