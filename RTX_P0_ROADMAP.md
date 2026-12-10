@@ -2091,3 +2091,210 @@ and actual Frame/ResidentView patch presentation. Compile and run
 D0-D2 before claiming native acceptance; run warm/cold at matched
 coverage and report actual memory/traffic/time on the target.
 No SLR changes, CI, native compiler or GPU execution.
+
+
+## Controlling integration phase: bidirectional optical fibres and delta rendering — 2026-12-10
+
+User-origin clarification: the camera's projected resolution constrains
+world-geometry acquisition, and world geometry constrains possible camera
+observations. Extend virtualized geometry to every optical interaction.
+This supersedes treating the current isolated diffuse room/TileResident
+as the final architecture, not its existing D0-D2 execution gates.
+
+### Unified acquisition contract
+
+Start with a camera region, aperture/shutter sample domain, spectral
+band and observer error/code target. Intersect the screen hierarchy with
+the source-owned world hierarchy (frustum/projected support, conservative
+occlusion and nearest-hit). A frustum only supplies candidate primary
+visibility, not a global illumination cull: offscreen emitters, blockers,
+reflections and scattering remain reachable. A hit yields a typed
+surface/chart footprint, not just an object ID or one representative ray.
+Pull through ordered material/reflection/refraction/angular/wave maps;
+push physical contributions forward on the same witness. Share demand
+unions by canonical source addresses while retaining each endpoint's
+weights, phase, chart, ownership and error budget. Split screen, world,
+aperture, angular, wavelength or interaction coordinates according to
+remaining observer error and charged incremental work, not a fixed scan
+order. Fallback to terminal rays, quadrature or literal wave evaluation
+when no regional certificate suffices. Do not assume arbitrary paths
+commute, are reversible, or can be losslessly merged.
+
+Reuse virtual_geometry.rs Frontier/ColourFrontier; optical_chart.rs
+Chart.acquire_tile, pull_source_box, SourceTexture/SourceResident;
+wave_chart.rs PullIndex/PulledRow; angular_spectrum.rs RegionalWave,
+RegionalMoments/MomentSource; oriented scene field forest, first-hit
+angular cuts, weighted contraction, reverse source subscribers and
+pending rows; mixed SpectralReceiver and actual Frame/ResidentView/LitView
+delta owners. Current interfaces are restricted and not all compatible:
+typed stable geometry/chart registration and interval correspondence
+are deliverables, not assumed. No parallel renderer or replacement FFT.
+
+For a fixed positive diffuse operator X=E+TX, linear pre-CIE endpoint
+functional P, Z=P+ZT, approximate field Xhat, residual r=E+T Xhat-Xhat:
+Y-Yhat=Zr. Weighted contraction gives a complete tail bound; use
+componentwise upper Z and local signed residual enclosures to bound
+observer error. For A upper comparison, Aw<=qw, P nonnegative, tail
+after powers 0..m in Zr is bounded by
+(Pw)*q^(m+1)/(1-q)*max_i |r_i|/w_i. This bound uses the actual admitted
+physical operator/measure, or a sound comparison on it; a clipped joint
+row cap alone is NOT a componentwise adjoint matrix certificate.
+For varying P or T, explicitly transport delta rather than pretending
+the fixed-operator identity covers edits. Tile common-code admission is
+stronger than tile mean; preserve per-pixel targets or declare distortion.
+For coherent amplitudes propagate complex corrections before detector
+power, with |delta power| <= 2|F||delta F|+|delta F|^2. Never combine
+incoherent energy as amplitude. Replace four-hop heuristic only after
+certified residual and tail producer is integrated. Compare cost-normalized
+error reduction policies; no global greedy optimality claim.
+
+### Physical bokeh: first new integrated optical demonstrator
+
+Finite aperture and focus are part of endpoint demand, not postprocessing.
+For ideal thin lens f>0, z,z_f>f and pupil diameter a, image distance
+v(z)=fz/(z-f); sensor at v(z_f); geometric blur diameter
+c=a*|1-v(z_f)/v(z)|=a*f*|z-z_f|/[z*(z_f-f)]. Convert to pixel units using
+sensor pitch. Use this as a footprint/LOD proposal, NOT a standalone
+error certificate. Actual endpoint is pixel footprint x pupil region x
+shutter x spectral measure. Pull to surfaces using common focus-plane
+geometry, bound visibility/throughput over the complete aperture;
+independent aperture contributions integrate radiance for incoherent
+geometric optics. Depth discontinuities, partially occluded pupil,
+aperture shape/vignetting, anamorphic footprints and high-frequency
+sources require residual opening. Avoid reusing a center-ray hit across
+a pupil without a complete visibility witness. Focus plane sharp in the
+geometric model, not zero diffraction blur at finite wavelength.
+Reuse GeometricalOpticsRefractionLensPrismExact (thin lens/Snell/dispersion
+receipt, not a numerical solver), AsphericSagSurfaceNormalExact,
+AsphericCausticManipulationExact and existing Fresnel/Jones frames.
+For wave optics use complex pupil A(u) exp(i phi_lambda(u)) including
+defocus; propagate amplitude through the original physical Fresnel/RS
+or admitted Fourier chart, then square within coherence modes. A
+depth-dependent PSF convolution is admissible only on an appropriate
+incoherent, approximately shift-invariant chart with bounded remainder;
+not a global screen blur at occlusion boundaries. Include finite detector
+support, energy normalization/throughput, sampling, aliasing and tail
+bounds. Use existing selected-output FFT/region moment owners.
+
+Visual acceptance: three depths with fine texture and isolated bright
+highlights, foreground occluder, circular and polygonal apertures,
+rack focus and aperture changes; pinhole comparison, focus-plane
+sharpness, measured geometric blur diameter, finite-aperture dense
+reference, energy/coverage and occlusion checks. Wave pupil Airy
+control separate from geometrical defocus. Demonstrate reduced world
+detail acquisition only at matched observer fidelity, report source
+summary build cost and aperture integration work. Higher display
+resolution alone does not satisfy these requirements.
+
+### Boundary optics: edge refraction versus diffraction
+
+Do not conflate interface Snell/Fresnel refraction, finite-source
+geometric penumbra, aperture/knife-edge wave diffraction, and caustic
+normal forms. They can all be represented by indexed boundary fibres
+but have different physical operators and regimes. A geometric
+occlusion receipt bounds ray transport only; it is not a proof of zero
+wavefield in a shadow. Mark boundary support and wavelength/geometry
+scale; use local scalar diffraction reference (straightedge Fresnel
+integrals), then existing RegionalWave/RegionalMoments/Maxwell TE/TM
+routes on admitted geometry, with phase and polarization, validity,
+error and overlap/no-double-counting conditions. Use direct full
+aperture integration as comparator; do not simply add a diffraction
+term to a geometric field without a justified decomposition.
+CatastropheDiffractionNormalFormExact (Berry-Upstill fold/Airy,
+cusp/Pearcey) is a typed regime seam, NOT a numerical evaluator
+or universal edge model. OpticalPhenomenaKernelBridge,
+FresnelAngularSpectrumPropagationExact and MultiscaleApertureSynthesis-
+KernelBridge supply source/regime/measurement seams; the last explicitly
+retains wavelength, support, noise and phase calibration constraints.
+See prior OpticalMoireMaxwellKKMaxCut20261107 for same-field and
+boundary-source discipline. Cross-pollinate passive optical/radio
+boundary propagation only with actual geometry/material/wavelength
+registration. Exact earlier user-referenced radar edge-refractance
+owner not located in this audit: do not claim adopted radar theorem
+or measured equivalence. Record it as a donor-recovery task, not a
+blocking prerequisite for the optical straightedge demo.
+External controls: PBRT v4 Projective Camera Models
+https://www.pbr-book.org/4ed/Cameras_and_Film/Projective_Camera_Models ;
+MIT Foundations of Computer Vision Lenses https://visionbook.mit.edu/lenses.html ;
+NIST DLMF 7.SB1 https://dlmf.nist.gov/7.SB1 ;
+ITU-R P.526-16 diffraction (radio regime reference, not optical validation)
+https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.526-16-202511-I%21%21TOC-HTM-E.htm .
+Diffraction comparison deliverable: slit/straightedge, geometric shadow
+vs wavelength-dependent wave response, aperture change, near/far regime
+and energy/phase error against independent reference. No universal
+edge or full Maxwell solver claimed.
+
+### Delta-rendering is the presentation and compute contract
+
+Retain the original owner/parent/sequence, exact integer principal
+shift and disjoint patch receiver; extend it to actual optical state.
+Current tile cache retains geometry and same-generation codes, but
+reconsiders colour globally after edits; it is not yet sparse optical
+presentation. Source/world-to-field-to-aperture/tile reverse incidence
+must include old AND new support, unresolved/zero/cancelled paths,
+disocclusion and reflected/refracted/blurred footprints. Camera motion
+changes P, source/material changes E or T, focus/aperture changes P
+(and possibly camera-optics chart), geometry edits may change both.
+For fixed common physical chart:
+(I-T_new) delta X = delta E + delta T X_old,
+delta Y = P_new delta X + delta P X_old.
+Transport signed corrections on the same physical witness; never meet
+different revisions directly. Apply prior/shift/warp only if its
+validity is proved; otherwise predict and bound/reopen residual.
+No stale colour from primary-visibility-only clearance. Separate
+static replay, camera-only, focus/aperture-only, material/light,
+moving blocker, offscreen changes, specular motion and disocclusion.
+Return versioned disjoint changed regions/codes or explicit Unknown;
+stale, wrong-owner, missing sequence and overlapping replacements
+refused. No unchanged pixel rewrite in resident patch mode; full
+scanout or explicit dense output charged separately. Reuse prior
+dashitest signed YCoCg-R/support/ternary/context codec and Fourier
+delta owners as attributed in earlier ledger; coded bits, metadata,
+initial cache, shared source data and GPU transfer measured separately
+from physical acquisition. No hidden current-frame truth oracle.
+
+### Deliverable order (controlling; retain D0-D5 identifiers)
+
+D0 build/qualification: local Rust tests, pinned CORE dependency and
+Agda owners; no CI. D1 actual bounded pinhole CPU room image and
+unresolved mask, dense reference and native receipts. Do not block
+D0/D1 on lens or edge effects.
+D2a unified primary pull: weld virtual geometry to TileResident and
+surface chart, share projected footprint queries/geometry across bands,
+exact complete-cover/candidate tests, region vs terminal comparator.
+D2b recursive transport pull: one diffuse receiver-to-source-to-emitter
+fixture with shared demand union, forward field and backward residual
+certificate; replace four-hop heuristic for admitted positive model;
+matched-code/error and complete tail comparisons. Per-term reverse
+dirty incidence, inverse blocker support and staged updates charged.
+D2c finite-aperture bokeh: geometric thin-lens first, rack focus/iris,
+aperture-region visibility and source-LOD comparisons. Wave aperture
+PSF/edge extension below; do not hide unresolved pixels.
+D3 delta rendering: integrate original Frame/ResidentView/LitView
+and actual optical generation/sequence/patch protocol. Retain shared
+geometry, material, field and aperture receipts; source-to-image
+inverse incidence and old/new support, tile coarsening, camera/focus/
+blocker/light changes; warm vs independent cold same-fidelity frames.
+Report resident patch bytes and actual changed writes separately from
+dense output. D3 can overlap D2 after first native image.
+D4 resident Vulkan on RX580: native compute/raster/selected Fourier
+and patch submission, GPU lifecycle/fences, actual memory/traffic,
+dispatch, latency, matched-fidelity comparators. No hardware RT
+assumption. D5 extend mirror/refraction/path-frame closure, rough/
+coherent coupling and wave aperture/edge diffraction (D5a straightedge
+and pupil control before general materials); use same observer and
+delta protocol. No D5 requirement blocks first diffuse demo.
+
+Every gate keeps the original complexity objective:
+T_epsilon <= charged setup/H + discovery + unique acquired sections
++ retained application + residual closure + actual presentation.
+Dense explicit n-pixel output requires Omega(n) writes; regional or
+resident updates need not. Record n, scene size, active geometry and
+interaction nodes, aperture cells, rank/frequency/coherence modes,
+failed proposals, index operations, bytes and time. Sweep display
+resolution separately from focus/aperture and physical detail.
+Compare equivalent physical model and accepted fidelity, not blur
+versus sharp images; include worst-case fallback and offscreen/global
+closure. No universal sublinear theorem or performance promotion.
+This is a roadmap/source crosswalk only; no native code, kernel
+execution, GPU benchmark or new formal acceptance in this update.
