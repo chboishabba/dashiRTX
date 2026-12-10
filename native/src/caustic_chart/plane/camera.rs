@@ -2,7 +2,7 @@
 //! exact pixel footprints, finite discrete thin-lens quadrature, achromatic
 //! caustic geometry, caller-normalized spectral response and original
 //! Frame/ResidentView/CIE. Not arbitrary visibility or continuous pupil.
-use super::{PlaneDetector,R};
+use super::{PlaneDetector,SmoothError,R};
 use crate::{Camera,Frame,FrameDelta,Primitive,Triangle,Scene,Rect,ResidentView,Pixel,MAX};
 use crate::operator_chart::{Cie1931Samples,CieSupport,EnergyInterval,admit_xyz_srgb};
 use std::collections::{BTreeMap,BTreeSet};
@@ -208,7 +208,7 @@ fn receiver(z:i64)->R<Scene>{
 pub struct CausticCamera{
     frame:Frame,z:i64,lens:Lens,layout:Layout,spectrum:ReceiverSpectrum,
     flux:BTreeMap<Key,Flux>,admission:Vec<bool>,source:u64,generation:u64,
-    dx:i64,den:u128,
+    dx:i64,den:u128,smooth:bool,
 }
 impl CausticCamera{
     pub fn new(d:&PlaneDetector,c:Camera,z:i64,lens:Lens,spectrum:ReceiverSpectrum,budget:usize)
@@ -227,12 +227,13 @@ impl CausticCamera{
         for (p,v) in frame.pixels.iter_mut().zip(codes){p.as_mut().unwrap().rgb=v.unwrap_or([255,0,255]);}
         w.frame_writes=frame.pixels.len();
         Ok((Self{frame,z,lens,layout,spectrum,flux,admission,source:d.owner,
-            generation:d.generation,dx,den},w))
+            generation:d.generation,dx,den,smooth:false},w))
     }
     pub fn frame(&self)->&Frame{&self.frame}
     pub fn admission(&self)->&[bool]{&self.admission}
     pub fn source_generation(&self)->u64{self.generation}
     pub fn unique_demands(&self)->usize{self.flux.len()}
+    pub fn is_smooth(&self)->bool{self.smooth}
     fn publish(&mut self,codes:Vec<(usize,Option<[u8;3]>)>,next:u64,w:&mut CameraWork){
         let width=self.frame.camera.width;
         self.frame.delta=FrameDelta{owner:self.frame.delta.owner,seq:next,
@@ -253,6 +254,7 @@ impl CausticCamera{
     /// remains at its predecessor and can retry; if the producer skips
     /// ahead a checkpoint is required. No partial consumer publication.
     pub fn sync(&mut self,d:&PlaneDetector,budget:usize)->R<CameraWork>{
+        if self.smooth{return Err("restore planar before sparse source sync")}
         let p=d.last.as_ref().ok_or("camera source patch absent")?;
         if d.owner!=self.source||p.owner!=d.owner||p.parent!=self.generation||
             self.generation.checked_add(1)!=Some(p.generation)||p.generation!=d.generation{
@@ -280,12 +282,69 @@ impl CausticCamera{
         for (k,v) in staged{self.flux.insert(k,v);}
         self.publish(codes,next,&mut w);self.generation=d.generation;Ok(w)
     }
+    /// Charge the conditional smooth residual to every selected
+    /// footprint at the same world epoch. This is not a claim that
+    /// the supplied Hessian/phase/nodal evidence was actually proved.
+    /// A blocked colour identifies a demand to refine, not a proven
+    /// choice of which underlying physical approximation is dominant.
+    pub fn qualify_smooth(&mut self,d:&PlaneDetector,error:SmoothError,budget:usize)
+        ->R<SmoothReview>{
+        if d.owner!=self.source||d.generation!=self.generation{return Err("camera source not synchronized")}
+        let next=self.frame.delta.seq.checked_add(1).ok_or("camera sequence")?;
+        let mut w=CameraWork{unique_demands:self.flux.len(),..CameraWork::default()};
+        let mut smooth=BTreeMap::new();
+        for &k in self.layout.reverse.keys(){
+            let left=budget.checked_sub(w.query_steps()).ok_or("smooth camera budget")?;
+            let (v,q)=d.observe_smooth_rect(self.layout.rect(k),error,left)?;
+            w.region_visits+=q.region_nodes;w.clip_steps+=q.clip_steps;
+            w.root_guards+=q.root_guards;w.subdivision_nodes+=q.subdivision_nodes;w.queried_demands+=1;
+            smooth.insert(k,v);
+        }
+        let mut codes=Vec::new();let mut reopen=BTreeSet::new();
+        let(mut physical_blocked,mut planar_unresolved,mut smooth_unresolved)=(0,0,0);
+        for i in 0..self.layout.rows.len(){
+            let p=shade(&self.layout,i,|k|self.flux[&k],&self.spectrum,self.dx,self.den)?;
+            let v=shade(&self.layout,i,|k|smooth[&k],&self.spectrum,self.dx,self.den)?;
+            if p.is_none(){planar_unresolved+=1}
+            if v.is_none(){
+                smooth_unresolved+=1;
+                if p.is_some(){physical_blocked+=1}
+                for &(k,_) in &self.layout.rows[i]{
+                    w.reverse_links+=1;
+                    if w.reverse_links>budget{return Err("smooth reopening link budget")}
+                    if smooth[&k]!=self.flux[&k]{reopen.insert(k);}
+                }
+            }
+            codes.push((i,v));
+        }
+        w.colour_pixels=2*codes.len(); // planar and smooth admission evaluated
+        let reopening_demands=reopen.into_iter().map(|k|self.layout.rect(k)).collect();
+        self.publish(codes,next,&mut w);self.smooth=true;
+        Ok(SmoothReview{work:w,physical_blocked,planar_unresolved,smooth_unresolved,reopening_demands})
+    }
+    /// Explicitly return to the exact quantized planar model. The
+    /// planar flux cache was not mutated by smooth qualification.
+    /// Source epoch is unchanged; a subsequent sparse sync must
+    /// still satisfy the immediate-predecessor rule.
+    pub fn restore_planar(&mut self)->R<CameraWork>{
+        let next=self.frame.delta.seq.checked_add(1).ok_or("camera sequence")?;
+        let mut w=CameraWork::default();let mut codes=Vec::new();
+        if self.smooth{
+            for i in 0..self.layout.rows.len(){
+                codes.push((i,shade(&self.layout,i,|k|self.flux[&k],
+                    &self.spectrum,self.dx,self.den)?));
+            }
+        }
+        w.colour_pixels=codes.len();self.publish(codes,next,&mut w);
+        self.smooth=false;Ok(w)
+    }
     /// Move the primary camera through its original Frame owner.
     /// Reuse optical rectangles only when the pitch also agrees.
     /// The exact principal-point shift transports old RGB and the
     /// admission sideband; all other camera changes use Frame's
     /// complete geometry path. Layout and colour staging remain dense.
     pub fn recamera(&mut self,d:&PlaneDetector,c:Camera,budget:usize)->R<CameraWork>{
+        if self.smooth{return Err("restore planar before camera move")}
         if d.owner!=self.source||d.generation!=self.generation{return Err("camera source not synchronized")}
         if c.width!=self.frame.camera.width||c.height!=self.frame.camera.height{
             return Err("camera extent change requires checkpoint")
@@ -333,6 +392,7 @@ impl CausticCamera{
     /// keys at the same source generation, stage the new incidence
     /// graph and all resulting codes, then publish only changed pixels.
     pub fn relens(&mut self,d:&PlaneDetector,lens:Lens,budget:usize)->R<CameraWork>{
+        if self.smooth{return Err("restore planar before lens move")}
         if d.owner!=self.source||d.generation!=self.generation{return Err("camera source not synchronized")}
         let next=self.frame.delta.seq.checked_add(1).ok_or("camera sequence")?;
         let mut w=CameraWork::default();
@@ -354,6 +414,11 @@ impl CausticCamera{
 }
 /// Reuse the original trusted resident Frame receiver and carry the
 /// corresponding admission bit with the very same patch rectangles.
+pub struct SmoothReview{
+    pub work:CameraWork,pub physical_blocked:usize,pub planar_unresolved:usize,
+    pub smooth_unresolved:usize,pub reopening_demands:Vec<[[i128;2];2]>,
+}
+
 pub struct CausticView{view:ResidentView,admission:Vec<bool>}
 impl CausticView{
     pub fn checkpoint(c:&CausticCamera)->R<Self>{
@@ -402,6 +467,14 @@ mod tests{
         let (cold,_)=CausticCamera::new(&d,shifted,20000,moved.clone(),spec(),1000000).unwrap();
         assert_eq!(v.pixels(),cold.frame().pixels());assert_eq!(v.admission(),cold.admission());
         let w=f.recamera(&d,c,1000000).unwrap();assert!(w.demand_reuses>0);v.apply(&f).unwrap();
+        // Conditional evidence fixture, not a verified smooth model.
+        let error=d.conditional_smooth_error(400,2,1,100000).unwrap();
+        let prior=v.pixels().to_vec();let status=v.admission().to_vec();
+        let review=f.qualify_smooth(&d,error,1000000).unwrap();
+        assert!(f.is_smooth());assert!(review.smooth_unresolved>=review.physical_blocked);
+        v.apply(&f).unwrap();assert!(f.recamera(&d,c,1000000).is_err());
+        f.restore_planar().unwrap();v.apply(&f).unwrap();
+        assert_eq!(v.pixels(),prior.as_slice());assert_eq!(v.admission(),status.as_slice());
         d.advance(0.01,1000000).unwrap();
         assert!(f.sync(&d,0).is_err());assert_eq!(f.source_generation(),0);
         let work=f.sync(&d,1000000).unwrap();assert_eq!(v.apply(&f).unwrap(),work.frame_writes as u64);
