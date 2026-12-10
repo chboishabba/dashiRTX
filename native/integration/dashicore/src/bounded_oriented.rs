@@ -128,6 +128,32 @@ fn visibility(r:Vector,s:Vector,b:Surface)->R<Visibility>{
     }}
     Ok(if inside{Visibility::Blocked}else{Visibility::Unresolved})
 }
+
+fn patch_coordinates(p:&OrientedPatch,x:Vector)->R<Domain>{
+    let a=sub(x,integer(p.origin))?;
+    let u=integer(p.u);let v=integer(p.v);
+    Ok([dot(a,u)?.quotient(I::ratio(raw_dot(raw(p.u),raw(p.u)),1)?)?,
+        dot(a,v)?.quotient(I::ratio(raw_dot(raw(p.v),raw(p.v)),1)?)?])
+}
+fn outside(uv:Domain)->bool{
+    uv.iter().any(|x|{let [l,h]=x.endpoints();h<0||l>SCALE})
+}
+fn inside(uv:Domain)->bool{valid_domain(uv)}
+/// Two-sided opaque open-segment test. Even a back-facing patch
+/// occludes transport. Mixed/grazing cases remain unresolved.
+fn oriented_segment(r:Vector,s:Vector,p:&OrientedPatch)->R<Visibility>{
+    let o=integer(p.origin);
+    let a=dot(p.normal,sub(r,o)?)?;
+    let b=dot(p.normal,sub(s,o)?)?;
+    let [al,ah]=a.endpoints();let [bl,bh]=b.endpoints();
+    if (al>0&&bl>0)||(ah<0&&bh<0){return Ok(Visibility::Clear)}
+    if !((ah<0&&bl>0)||(bh<0&&al>0)){return Ok(Visibility::Unresolved)}
+    let t=a.quotient(a.sub(b)?)?;
+    let x=add(r,scale(sub(s,r)?,unit(t)?)?)?;
+    let uv=patch_coordinates(p,x)?;
+    Ok(if outside(uv){Visibility::Clear}else if inside(uv){Visibility::Blocked}else{Visibility::Unresolved})
+}
+
 fn width(x:I)->i128{let [l,h]=x.endpoints();h-l}
 fn split(uv:Domain)->R<Option<[Domain;2]>>{
     let axis=usize::from(width(uv[1])>width(uv[0]));
@@ -140,7 +166,7 @@ fn meet(a:I,b:I)->R<I>{let [l,h]=a.endpoints();let [m,n]=b.endpoints();I::new(l.
 /// Receiver and source charts must have a strict affine separation
 /// certificate. Supplied blockers are the complete declared opaque
 /// geometry for this pair. Other geometry must not be silently omitted.
-pub struct OrientedRegion{receiver:OrientedPatch,source:OrientedPatch,blockers:Vec<Surface>}
+pub struct OrientedRegion{receiver:OrientedPatch,source:OrientedPatch,blockers:Vec<Surface>,occluders:Vec<OrientedPatch>}
 #[derive(Clone,Copy,Debug,Default)]
 pub struct OrientedWork{pub cells:usize,pub blocker_tests:usize,pub unresolved_cells:usize}
 #[derive(Clone,Copy,Debug)]
@@ -150,7 +176,10 @@ impl OrientedRegion{
         if !disjoint(&receiver,&source)||blockers.len()>4096||blockers.iter().any(|&b|!valid_blocker(b)){
             return Err("oriented region separation or blockers")
         }
-        Ok(Self{receiver,source,blockers})
+        Ok(Self{receiver,source,blockers,occluders:vec![]})
+    }
+    fn with_occluders(mut self,occluders:Vec<OrientedPatch>)->Self{
+        self.occluders=occluders;self
     }
     fn cell(&self,r:Vector,uv:Domain,w:&mut OrientedWork)->R<I>{
         w.cells+=1;
@@ -162,6 +191,14 @@ impl OrientedRegion{
         for &b in &self.blockers{
             w.blocker_tests+=1;
             match visibility(r,s,b)?{
+                Visibility::Blocked=>return Ok(zero()),
+                Visibility::Unresolved=>clear=false,
+                Visibility::Clear=>(),
+            }
+        }
+        for b in &self.occluders{
+            w.blocker_tests+=1;
+            match oriented_segment(r,s,b)?{
                 Visibility::Blocked=>return Ok(zero()),
                 Visibility::Unresolved=>clear=false,
                 Visibility::Clear=>(),
@@ -358,7 +395,7 @@ pub struct OrientedSceneRevisionWork{pub recertified_pairs:usize,pub retained_pa
 #[derive(Clone,Debug)]
 struct SceneCertificate{q:I,weights:Vec<I>,row_upper:Vec<I>,caps:Vec<I>,matrix:Vec<Vec<I>>}
 pub struct OrientedSceneResident {
-    blockers:Vec<Surface>, surfaces:Vec<OrientedSurface>, regions:BTreeMap<(usize,usize),OrientedRegion>,
+    blockers:Vec<Surface>, first_hit:bool, surfaces:Vec<OrientedSurface>, regions:BTreeMap<(usize,usize),OrientedRegion>,
     root_mass:BTreeMap<(usize,usize),I>, nodes:Vec<FieldNode>,
     roots:Vec<usize>, cuts:BTreeMap<usize,SceneCut>, certificate:SceneCertificate,
     generation:u64, node_limit:usize, term_limit:usize, sweep_cursor:usize,
@@ -376,7 +413,7 @@ impl OrientedSceneResident {
     // Candidate search is bounded and is NOT a spectral-radius
     // decision procedure. Every admitted candidate is checked afresh
     // with outward Q40 arithmetic against the complete upper matrix.
-    fn prior(surfaces:&[OrientedSurface],mass:&BTreeMap<(usize,usize),I>)->R<SceneCertificate>{
+    fn prior(surfaces:&[OrientedSurface],mass:&BTreeMap<(usize,usize),I>,first_hit:bool)->R<SceneCertificate>{
         let n=surfaces.len();
         let mut a=vec![vec![zero();n];n];
         for (i,s) in surfaces.iter().enumerate(){
@@ -394,7 +431,13 @@ impl OrientedSceneResident {
             for i in 0..n{
                 let mut row=zero();
                 for j in 0..n{row=row.add(a[i][j].mul(weights[j])?)?;}
-                let upper=I::exact(row.endpoints()[1]);
+                // Only the closed opaque first-hit model has exclusive
+                // angular support. Its weighted mass is <= max(w_j).
+                let upper=if first_hit{
+                    let largest=weights.iter().map(|w|w.endpoints()[1]).max().unwrap_or(SCALE);
+                    let joint=surfaces[i].reflectance.mul(I::exact(largest))?.endpoints()[1];
+                    I::exact(row.endpoints()[1].min(joint))
+                }else{I::exact(row.endpoints()[1])};
                 q=q.max(upper.quotient(weights[i])?.endpoints()[1]);
                 e=e.max(I::exact(surfaces[i].emission.endpoints()[1])
                     .quotient(weights[i])?.endpoints()[1]);
@@ -442,6 +485,17 @@ impl OrientedSceneResident {
     }
     pub fn new(surfaces:Vec<OrientedSurface>,blockers:Vec<Surface>,
         pair_cells:usize,node_limit:usize,term_limit:usize)->R<Self>{
+        Self::new_impl(surfaces,blockers,pair_cells,node_limit,term_limit,false)
+    }
+    /// All supplied patches are opaque, including their back faces.
+    /// Distinct patch pairs must be strictly separated. Every other
+    /// patch is included as a two-sided occluder on each open leg.
+    pub fn new_first_hit(surfaces:Vec<OrientedSurface>,blockers:Vec<Surface>,
+        pair_cells:usize,node_limit:usize,term_limit:usize)->R<Self>{
+        Self::new_impl(surfaces,blockers,pair_cells,node_limit,term_limit,true)
+    }
+    fn new_impl(surfaces:Vec<OrientedSurface>,blockers:Vec<Surface>,
+        pair_cells:usize,node_limit:usize,term_limit:usize,first_hit:bool)->R<Self>{
         if surfaces.is_empty()||surfaces.len()>64||node_limit<surfaces.len()||
             node_limit>4096||term_limit<surfaces.len()-1||term_limit>262144||
             pair_cells==0||pair_cells>4095||blockers.len()>4096||
@@ -450,17 +504,19 @@ impl OrientedSceneResident {
             blockers.iter().any(|&b|!valid_blocker(b)){return Err("scene limits")}
         let mut regions=BTreeMap::new();let mut root_mass=BTreeMap::new();
         for i in 0..surfaces.len(){for j in 0..surfaces.len(){if i!=j{
-            let r=OrientedRegion::new(surfaces[i].patch,surfaces[j].patch,blockers.clone())?;
+            let mut r=OrientedRegion::new(surfaces[i].patch,surfaces[j].patch,blockers.clone())?;
+            if first_hit{r=r.with_occluders(surfaces.iter().enumerate()
+                .filter(|(k,_)|*k!=i&&*k!=j).map(|(_,s)|s.patch).collect());}
             let a=r.acquire(full_domain(),0,pair_cells)?;
             root_mass.insert((i,j),a.mass);regions.insert((i,j),r);
         }}}
-        let certificate=Self::prior(&surfaces,&root_mass)?;
+        let certificate=Self::prior(&surfaces,&root_mass,first_hit)?;
         let nodes=surfaces.iter().enumerate().map(|(surface,s)|Ok(FieldNode{
             surface,domain:full_domain(),parent:None,children:None,
             field:I::new(s.emission.endpoints()[0],certificate.caps[surface].endpoints()[1])?
         })).collect::<R<Vec<_>>>()?;
         let roots=(0..surfaces.len()).collect();
-        Ok(Self{blockers,surfaces,regions,root_mass,nodes,roots,cuts:BTreeMap::new(),
+        Ok(Self{blockers,first_hit,surfaces,regions,root_mass,nodes,roots,cuts:BTreeMap::new(),
             certificate,generation:0,node_limit,term_limit,sweep_cursor:0})
     }
     pub fn roots(&self)->&[usize]{&self.roots}
@@ -701,7 +757,7 @@ impl OrientedSceneResident {
         let mut materials=self.surfaces.clone();
         let s=materials.get_mut(surface).ok_or("scene surface")?;
         s.emission=emission;s.reflectance=reflectance;
-        let cert=Self::prior(&materials,&self.root_mass)?;
+        let cert=Self::prior(&materials,&self.root_mass,self.first_hit)?;
         let generation=self.generation.checked_add(1).ok_or("scene generation")?;
         let old=self.surfaces[surface];
         let mut incoming=zero();
@@ -747,7 +803,8 @@ impl OrientedSceneResident {
         for (&(i,j),region) in &self.regions{
             let r=region.receiver.points(full_domain())?;
             let s=region.source.points(full_domain())?;
-            let next=OrientedRegion::new(region.receiver,region.source,blockers.clone())?;
+            let next=OrientedRegion::new(region.receiver,region.source,blockers.clone())?
+                .with_occluders(region.occluders.clone());
             if affected(r,s,&mut work)?{
                 let a=next.acquire(full_domain(),0,pair_cells)?;
                 // Difference of two integrals of the SAME old field;
@@ -766,7 +823,7 @@ impl OrientedSceneResident {
             }else{work.retained_pairs+=1;}
             regions.insert((i,j),next);
         }
-        let cert=Self::prior(&self.surfaces,&root_mass)?;
+        let cert=Self::prior(&self.surfaces,&root_mass,self.first_hit)?;
         let generation=self.generation.checked_add(1).ok_or("scene generation")?;
         let fields=self.transport_fields(&self.surfaces,&cert,&defect)?;
         work.transported_nodes=fields.len();
@@ -848,7 +905,7 @@ mod scene_tests{
             let a=if i==0{I::ratio(3,4).unwrap()}else if j==0{I::ratio(1,8).unwrap()}else{zero()};
             m.insert((i,j),a);
         }}}
-        let c=OrientedSceneResident::prior(&surfaces,&m).unwrap();
+        let c=OrientedSceneResident::prior(&surfaces,&m,false).unwrap();
         assert!(c.q.endpoints()[1]<SCALE&&c.weights[0]!=one());
         let mut scene=OrientedSceneResident::new(vec![surfaces[0]],vec![],1,8,8).unwrap();
         let (old,_)=scene.tighten(0,0,0).unwrap();assert_eq!(old,one());
@@ -861,7 +918,7 @@ mod scene_tests{
         let surfaces=[OrientedSurface{patch:p,emission:one(),reflectance:one()};3];
         let mut m=BTreeMap::new();
         for i in 0..3{for j in 0..3{if i!=j{m.insert((i,j),one());}}}
-        assert!(OrientedSceneResident::prior(&surfaces,&m).is_err());
+        assert!(OrientedSceneResident::prior(&surfaces,&m,false).is_err());
     }
     #[test]fn three_surface_complete_cut_continues(){
         let patches=[
