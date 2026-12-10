@@ -1,0 +1,310 @@
+//! Restricted camera weld: an unobstructed Lambertian receiver plane,
+//! exact pixel footprints, finite discrete thin-lens quadrature, achromatic
+//! caustic geometry, caller-normalized spectral response and original
+//! Frame/ResidentView/CIE. Not arbitrary visibility or continuous pupil.
+use super::{PlaneDetector,R};
+use crate::{Camera,Frame,FrameDelta,Primitive,Triangle,Scene,Rect,ResidentView,Pixel,MAX};
+use crate::operator_chart::{Cie1931Samples,CieSupport,EnergyInterval,admit_xyz_srgb};
+use std::collections::{BTreeMap,BTreeSet};
+type Key=[i128;2];
+type Flux=[u128;2];
+const Q40:u128=1<<40;
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct PupilSample{pub offset:[i64;2],pub weight:u64}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct Lens{pub focus:i64,pub samples:Vec<PupilSample>}
+#[derive(Clone,Debug,Default)]
+pub struct CameraWork{
+    pub layout_links:usize,pub unique_demands:usize,pub demand_reuses:usize,
+    pub support_ranges:usize,pub support_links:usize,pub reverse_links:usize,
+    pub region_visits:usize,pub clip_steps:usize,pub root_guards:usize,
+    pub subdivision_nodes:usize,pub queried_demands:usize,pub colour_pixels:usize,
+    pub frame_writes:usize,pub primary_ray_tests:u64,
+}
+impl CameraWork{
+    fn query_steps(&self)->usize{
+        self.region_visits+self.clip_steps+self.root_guards+self.subdivision_nodes
+    }
+}
+struct Layout{
+    pitch:i128,bases:Vec<Key>,weights:Vec<u64>,total:u128,
+    rows:Vec<Vec<(Key,u64)>>,reverse:BTreeMap<Key,Vec<usize>>,
+}
+impl Layout{
+    fn new(c:Camera,z:i64,lens:&Lens,budget:usize,w:&mut CameraWork)->R<Self>{
+        if !c.valid()||!(-MAX..=MAX).contains(&z)||z<=c.origin[2]||
+            !(1..=2*MAX).contains(&lens.focus)||lens.samples.is_empty()||lens.samples.len()>32{
+            return Err("caustic camera regime")
+        }
+        let d=i128::from(z-c.origin[2]);let f=i128::from(c.focal);
+        if d%f!=0||d/f%2!=0{return Err("camera footprint integer grid")}
+        let pitch=d/f;
+        let base=[i128::from(c.origin[0])-pitch*i128::from(c.cx)-pitch/2,
+                  i128::from(c.origin[1])-pitch*i128::from(c.cy)-pitch/2];
+        let inside=|v:Key|v[0]>=-i128::from(MAX)&&v[1]>=-i128::from(MAX)&&
+            v[0]+pitch*c.width as i128<=i128::from(MAX)&&
+            v[1]+pitch*c.height as i128<=i128::from(MAX);
+        if !inside(base){return Err("camera receiver extent")}
+        let mut merged=BTreeMap::<Key,u64>::new();
+        for p in &lens.samples{
+            if p.weight==0||p.weight>1_000_000||p.offset.iter().any(|v|v.unsigned_abs()>MAX as u64){
+                return Err("camera pupil range")
+            }
+            let mut b=base;
+            for k in 0..2{
+                let n=i128::from(p.offset[k])*(i128::from(lens.focus)-d);
+                if n%i128::from(lens.focus)!=0{return Err("camera pupil integer grid")}
+                b[k]+=n/i128::from(lens.focus);
+            }
+            if !inside(b){return Err("camera pupil receiver extent")}
+            *merged.entry(b).or_default()+=p.weight;
+        }
+        let (bases,weights):(Vec<_>,Vec<_>)=merged.into_iter().unzip();
+        let total=weights.iter().map(|&v|u128::from(v)).sum();
+        let n=c.width*c.height;
+        let links=n.checked_mul(bases.len()).ok_or("camera layout size")?;
+        if links>budget||links>1_000_000{return Err("camera layout budget")}
+        w.layout_links=links;
+        let mut rows=Vec::with_capacity(n);let mut reverse=BTreeMap::<Key,Vec<usize>>::new();
+        for y in 0..c.height{for x in 0..c.width{
+            let i=y*c.width+x;
+            let mut row=Vec::with_capacity(bases.len());
+            for (&b,&weight) in bases.iter().zip(&weights){
+                let key=[b[0]+pitch*x as i128,b[1]+pitch*y as i128];
+                row.push((key,weight));reverse.entry(key).or_default().push(i);
+            }
+            rows.push(row);
+        }}
+        w.unique_demands=reverse.len();
+        Ok(Self{pitch,bases,weights,total,rows,reverse})
+    }
+    fn rect(&self,key:Key)->[[i128;2];2]{
+        [[key[0],key[0]+self.pitch],[key[1],key[1]+self.pitch]]
+    }
+    fn dirty(&self,c:Camera,p:&super::PlanePatch,budget:usize,w:&mut CameraWork)->R<BTreeSet<Key>>{
+        let mut out=BTreeSet::new();
+        for &(old,new) in &p.support{for hull in [old,new]{for &b in &self.bases{
+            w.support_ranges+=1;
+            if w.support_ranges>budget{return Err("camera support range budget")}
+            let span=|k:usize,n:usize|{
+                let lo=(hull[k][0]-b[k]).div_euclid(self.pitch).clamp(0,n as i128);
+                let hi=((hull[k][1]-b[k]).div_euclid(self.pitch)+1).clamp(0,n as i128);
+                (lo as usize,hi as usize)
+            };
+            let (x0,x1)=span(0,c.width);let(y0,y1)=span(1,c.height);
+            let count=(x1-x0)*(y1-y0);
+            w.support_links=w.support_links.checked_add(count).ok_or("camera support links")?;
+            if w.support_links>budget{return Err("camera support link budget")}
+            for y in y0..y1{for x in x0..x1{
+                out.insert([b[0]+self.pitch*x as i128,b[1]+self.pitch*y as i128]);
+            }}
+        }}}
+        Ok(out)
+    }
+}
+fn acquire(d:&PlaneDetector,l:&Layout,key:Key,budget:usize,w:&mut CameraWork)->R<Flux>{
+    let left=budget.checked_sub(w.query_steps()).ok_or("camera optical budget")?;
+    let (v,q)=d.observe_rect(l.rect(key),left)?;
+    w.region_visits+=q.region_nodes;w.clip_steps+=q.clip_steps;
+    w.root_guards+=q.root_guards;w.subdivision_nodes+=q.subdivision_nodes;w.queried_demands+=1;
+    Ok(v)
+}
+/// Input spectrum represents point-sampled energy at the bundled CIE
+/// wavelengths, normalized by caller to D65 display XYZ for unit
+/// relative receiver irradiance. Include Lambertian albedo/pi, lens
+/// throughput and exposure in this calibration; no implicit adaptation.
+/// Achromatic geometry and equal ideal pixel/pupil response only.
+pub struct ReceiverSpectrum{xyz:[EnergyInterval;3]}
+impl ReceiverSpectrum{
+    pub fn new(bins:&[u64],den:u128)->R<Self>{
+        if bins.len()!=Cie1931Samples::BINS||den==0{return Err("camera spectrum extent")}
+        let obs=Cie1931Samples::bundled()?.compile(CieSupport::PointSamples,&[])?;
+        let energy:Vec<_>=bins.iter().map(|&v|EnergyInterval::exact(u128::from(v))).collect();
+        Ok(Self{xyz:obs.observe_xyz(&energy,&[],&[],den)?})
+    }
+    fn colour(&self,flux:Flux,dx:i64,pitch:i128,total:u128,den:u128)->R<Option<[u8;3]>>{
+        let area=(dx as u128).checked_mul(dx as u128).ok_or("camera source area")?;
+        let p=pitch as u128;
+        let denom=den.checked_mul(2).and_then(|v|v.checked_mul(p)).and_then(|v|v.checked_mul(p))
+            .and_then(|v|v.checked_mul(total)).ok_or("camera flux normalization")?;
+        let a=flux[0].checked_mul(area).ok_or("camera flux product")?;
+        let b=flux[1].checked_mul(area).ok_or("camera flux product")?;
+        let (lo,hi)=EnergyInterval::new(a,b)?.regrid_q40(denom)?.endpoints();
+        let mut out=[EnergyInterval::exact(0);3];
+        for (j,v) in self.xyz.iter().enumerate(){
+            let (x,y)=v.endpoints();
+            out[j]=EnergyInterval::new(x.checked_mul(lo).ok_or("camera XYZ product")?,
+                y.checked_mul(hi).ok_or("camera XYZ product")?)?;
+        }
+        admit_xyz_srgb(out,Q40*Q40)
+    }
+}
+fn shade(l:&Layout,i:usize,read:impl Fn(Key)->Flux,s:&ReceiverSpectrum,dx:i64,den:u128)
+    ->R<Option<[u8;3]>>{
+    let mut v=[0u128;2];
+    for &(key,w) in &l.rows[i]{
+        let q=read(key);
+        for k in 0..2{
+            v[k]=v[k].checked_add(q[k].checked_mul(u128::from(w)).ok_or("camera pupil product")?)
+                .ok_or("camera pupil sum")?;
+        }
+    }
+    s.colour(v,dx,l.pitch,l.total,den)
+}
+fn receiver(z:i64)->R<Scene>{
+    let p=[[-MAX,-MAX,z],[MAX,-MAX,z],[-MAX,MAX,z],[MAX,MAX,z]];
+    Scene::mixed([Primitive::Triangle(Triangle{id:1,vertices:[p[0],p[1],p[2]],rgb:[0;3]}),
+        Primitive::Triangle(Triangle{id:2,vertices:[p[3],p[2],p[1]],rgb:[0;3]})])
+}
+/// Owns the original primary Frame, not a second primary renderer.
+/// No geometry edits are exposed: fixed camera and unobstructed plane.
+/// Unadmitted RGB is explicitly flagged separately; magenta is a
+/// diagnostic placeholder only. Never treat it as certified colour.
+pub struct CausticCamera{
+    frame:Frame,z:i64,lens:Lens,layout:Layout,spectrum:ReceiverSpectrum,
+    flux:BTreeMap<Key,Flux>,admission:Vec<bool>,source:u64,generation:u64,
+    dx:i64,den:u128,
+}
+impl CausticCamera{
+    pub fn new(d:&PlaneDetector,c:Camera,z:i64,lens:Lens,spectrum:ReceiverSpectrum,budget:usize)
+        ->R<(Self,CameraWork)>{
+        let mut w=CameraWork::default();let layout=Layout::new(c,z,&lens,budget,&mut w)?;
+        let mut flux=BTreeMap::new();
+        for &k in layout.reverse.keys(){flux.insert(k,acquire(d,&layout,k,budget,&mut w)?);}
+        let (_,dx,_)=d.surface.extent();let den=d.denominator();
+        let mut codes=Vec::with_capacity(layout.rows.len());
+        for i in 0..layout.rows.len(){codes.push(shade(&layout,i,|k|flux[&k],&spectrum,dx,den)?);}
+        w.colour_pixels=codes.len();
+        let (mut frame,primary)=Frame::new(c,receiver(z)?)?;
+        w.primary_ray_tests=primary.ray_tests;
+        if frame.pixels.iter().any(|p|p.is_none()){return Err("camera primary receiver missing")}
+        let admission=codes.iter().map(Option::is_some).collect();
+        for (p,v) in frame.pixels.iter_mut().zip(codes){p.as_mut().unwrap().rgb=v.unwrap_or([255,0,255]);}
+        w.frame_writes=frame.pixels.len();
+        Ok((Self{frame,z,lens,layout,spectrum,flux,admission,source:d.owner,
+            generation:d.generation,dx,den},w))
+    }
+    pub fn frame(&self)->&Frame{&self.frame}
+    pub fn admission(&self)->&[bool]{&self.admission}
+    pub fn source_generation(&self)->u64{self.generation}
+    pub fn unique_demands(&self)->usize{self.flux.len()}
+    fn publish(&mut self,codes:Vec<(usize,Option<[u8;3]>)>,next:u64,w:&mut CameraWork){
+        let width=self.frame.camera.width;
+        self.frame.delta=FrameDelta{owner:self.frame.delta.owner,seq:next,
+            parent:Some(self.frame.delta.seq),shift:None,patches:vec![]};
+        for (i,code) in codes{
+            let rgb=code.unwrap_or([255,0,255]);let admitted=code.is_some();
+            let p=self.frame.pixels[i].as_mut().expect("fixed receiver");
+            if p.rgb==rgb&&self.admission[i]==admitted{continue}
+            p.rgb=rgb;self.admission[i]=admitted;w.frame_writes+=1;
+            let x=i%width;let y=i/width;
+            if let Some(last)=self.frame.delta.patches.last_mut(){
+                if last.y0==y&&last.x1==x{last.x1+=1;continue}
+            }
+            self.frame.delta.patches.push(Rect{x0:x,x1:x+1,y0:y,y1:y+1});
+        }
+    }
+    /// Physical producer is already committed. On refusal this consumer
+    /// remains at its predecessor and can retry; if the producer skips
+    /// ahead a checkpoint is required. No partial consumer publication.
+    pub fn sync(&mut self,d:&PlaneDetector,budget:usize)->R<CameraWork>{
+        let p=d.last.as_ref().ok_or("camera source patch absent")?;
+        if d.owner!=self.source||p.parent!=self.generation||
+            self.generation.checked_add(1)!=Some(p.generation)||p.generation!=d.generation{
+            return Err("camera source checkpoint required")
+        }
+        let next=self.frame.delta.seq.checked_add(1).ok_or("camera sequence")?;
+        let mut w=CameraWork{unique_demands:self.flux.len(),..CameraWork::default()};
+        let dirty=self.layout.dirty(self.frame.camera,p,budget,&mut w)?;
+        let mut staged=BTreeMap::new();let mut pixels=BTreeSet::new();
+        for key in dirty{
+            let value=acquire(d,&self.layout,key,budget,&mut w)?;
+            if value==self.flux[&key]{continue}
+            staged.insert(key,value);
+            let deps=&self.layout.reverse[&key];
+            w.reverse_links+=deps.len();
+            if w.reverse_links>budget{return Err("camera reverse link budget")}
+            pixels.extend(deps.iter().copied());
+        }
+        let mut codes=Vec::new();
+        for i in pixels{
+            codes.push((i,shade(&self.layout,i,|k|staged.get(&k).copied().unwrap_or(self.flux[&k]),
+                &self.spectrum,self.dx,self.den)?));
+        }
+        w.colour_pixels=codes.len();
+        for (k,v) in staged{self.flux.insert(k,v);}
+        self.publish(codes,next,&mut w);self.generation=d.generation;Ok(w)
+    }
+    /// Rack focus / aperture-only change. Reuse identical footprint
+    /// keys at the same source generation, stage the new incidence
+    /// graph and all resulting codes, then publish only changed pixels.
+    pub fn relens(&mut self,d:&PlaneDetector,lens:Lens,budget:usize)->R<CameraWork>{
+        if d.owner!=self.source||d.generation!=self.generation{return Err("camera source not synchronized")}
+        let next=self.frame.delta.seq.checked_add(1).ok_or("camera sequence")?;
+        let mut w=CameraWork::default();
+        if lens==self.lens{self.publish(vec![],next,&mut w);return Ok(w)}
+        let layout=Layout::new(self.frame.camera,self.z,&lens,budget,&mut w)?;
+        let mut flux=BTreeMap::new();
+        for &k in layout.reverse.keys(){
+            let v=if let Some(&v)=self.flux.get(&k){w.demand_reuses+=1;v}
+                else{acquire(d,&layout,k,budget,&mut w)?};
+            flux.insert(k,v);
+        }
+        let mut codes=Vec::new();
+        for i in 0..layout.rows.len(){codes.push((i,shade(&layout,i,|k|flux[&k],
+            &self.spectrum,self.dx,self.den)?));}
+        w.colour_pixels=codes.len();
+        self.layout=layout;self.flux=flux;self.lens=lens;
+        self.publish(codes,next,&mut w);Ok(w)
+    }
+}
+/// Reuse the original trusted resident Frame receiver and carry the
+/// corresponding admission bit with the very same patch rectangles.
+pub struct CausticView{view:ResidentView,admission:Vec<bool>}
+impl CausticView{
+    pub fn checkpoint(c:&CausticCamera)->R<Self>{
+        Ok(Self{view:ResidentView::checkpoint(c.frame())?,admission:c.admission.clone()})
+    }
+    pub fn pixels(&self)->&[Pixel]{self.view.pixels()}
+    pub fn admission(&self)->&[bool]{&self.admission}
+    pub fn apply(&mut self,c:&CausticCamera)->R<u64>{
+        let count=self.view.apply(c.frame())?;
+        let w=c.frame.camera.width;
+        for r in &c.frame.delta.patches{for y in r.y0..r.y1{
+            let a=y*w+r.x0;let b=y*w+r.x1;
+            self.admission[a..b].copy_from_slice(&c.admission[a..b]);
+        }}
+        Ok(count)
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use crate::coarse_flow::{DispersiveSurface,SurfaceMode};
+    fn spec()->ReceiverSpectrum{
+        let mut s=vec![0;471];s[190]=1;s[250]=1;
+        ReceiverSpectrum::new(&s,20).unwrap()
+    }
+    #[test]fn real_frame_warm_cold_focus_and_static(){
+        let s=DispersiveSurface::new(9,2000,800000,1e-6,9.81,0.000072,
+            vec![SurfaceMode{k:[1,0],amplitude:0.0001,phase:0.0}]).unwrap();
+        let (mut d,_)=PlaneDetector::new_selected(s,0.,3,4,5,10000).unwrap();
+        let c=Camera{origin:[9000,9000,0],focal:10,cx:3,cy:3,width:6,height:6};
+        let lens=Lens{focus:20000,samples:vec![PupilSample{offset:[0,0],weight:1},
+            PupilSample{offset:[4000,0],weight:1}]};
+        let (mut f,_)=CausticCamera::new(&d,c,20000,lens.clone(),spec(),1000000).unwrap();
+        let mut v=CausticView::checkpoint(&f).unwrap();
+        let moved=Lens{focus:40000,samples:lens.samples.clone()};
+        f.relens(&d,moved.clone(),1000000).unwrap();v.apply(&f).unwrap();
+        let (cold,_)=CausticCamera::new(&d,c,20000,moved.clone(),spec(),1000000).unwrap();
+        assert_eq!(v.pixels(),cold.frame().pixels());assert_eq!(v.admission(),cold.admission());
+        d.advance(0.01,1000000).unwrap();
+        assert!(f.sync(&d,0).is_err());assert_eq!(f.source_generation(),0);
+        let work=f.sync(&d,1000000).unwrap();assert_eq!(v.apply(&f).unwrap(),work.frame_writes as u64);
+        let (cold,_)=CausticCamera::new(&d,c,20000,moved,spec(),1000000).unwrap();
+        assert_eq!(v.pixels(),cold.frame().pixels());assert_eq!(v.admission(),cold.admission());
+        d.advance(0.01,0).unwrap();let w=f.sync(&d,0).unwrap();
+        assert_eq!(w.queried_demands,0);assert_eq!(v.apply(&f).unwrap(),0);assert!(v.apply(&f).is_err());
+    }
+}
