@@ -159,3 +159,47 @@ mod tests{
         assert!(Reservoir::new(&[Candidate{target:0,factor:1}],1).is_err());
     }
 }
+
+
+// Guided ReSTIR FG+ (Kern, Brüll, Kastning, Grosch, EGSR 2026,
+// DOI 10.2312/SR20261001) and Hong, Duan, Wang, Yuksel, Zeltner, Lin
+// (SIGGRAPH Asia 2025) motivate retained proposals and spatially
+// partitioned search. This is a finite conditional importance
+// adapter, NOT their photon/manifold/resampling algorithms.
+impl Reservoir {
+    /// Combine a current importance proxy and a retained prior on
+    /// the SAME enumerated candidate IDs. Positive exploration floor
+    /// on every candidate with nonzero correction factor.
+    /// Reevaluate the selected signed current integrand via estimate().
+    /// Factors must be freshly supplied in current measure; stale
+    /// visibility/Jacobians and missing candidates are not repaired.
+    pub fn guided(candidates:&[Candidate],prior:&[u64],floor:u64,den:u64)
+        ->Result<Self,&'static str>{
+        if floor==0||prior.len()!=candidates.len()||candidates.len()>1_000_000{
+            return Err("guided candidate support")
+        }
+        let mut c=Vec::with_capacity(candidates.len());
+        for (&x,&p) in candidates.iter().zip(prior){
+            let t=x.target.checked_add(p).and_then(|v|v.checked_add(floor))
+                .ok_or("guided target range")?;
+            c.push(Candidate{target:t,factor:x.factor});
+        }
+        Self::new(&c,den)
+    }
+}
+#[cfg(test)]
+mod guided_tests{
+    use super::*;
+    #[test]fn prior_does_not_suppress_new_support(){
+        let r=Reservoir::guided(&[Candidate{target:0,factor:2},Candidate{target:3,factor:1}],
+            &[0,9],1,1).unwrap();
+        assert_eq!(r.total(),15);
+        // first has two tickets, second thirteen; weighted means
+        // sum the current corrected integrand, irrespective of prior.
+        let a=r.estimate(0,|i|Ok(if i==0{-4}else{7})).unwrap();
+        let b=r.estimate(2,|i|Ok(if i==0{-4}else{7})).unwrap();
+        assert_eq!(a,Estimate{numerator:-60,denominator:1});
+        assert_eq!(b,Estimate{numerator:105,denominator:13});
+        assert_eq!(2*a.numerator*13+13*b.numerator, -15*13);
+    }
+}
