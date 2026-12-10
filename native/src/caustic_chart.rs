@@ -687,3 +687,6 @@ mod physical_water_tests{
         assert_eq!(replay.as_slice(),cold.masses());assert_eq!(d.surface().invariants(),inv);
     }
 }
+
+/// Two-dimensional physical facet continuation.
+pub mod plane;
