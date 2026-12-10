@@ -2,7 +2,7 @@
 //! exact pixel footprints, finite discrete thin-lens quadrature, achromatic
 //! caustic geometry, caller-normalized spectral response and original
 //! Frame/ResidentView/CIE. Not arbitrary visibility or continuous pupil.
-use super::{PlaneDetector,SmoothError,R};
+use super::{PlaneDetector,SmoothError,R,batch::{BatchPull,BatchWork}};
 use crate::{Camera,Frame,FrameDelta,Primitive,Triangle,Scene,Rect,ResidentView,Pixel,MAX};
 use crate::operator_chart::{Cie1931Samples,CieSupport,EnergyInterval,admit_xyz_srgb};
 use std::collections::{BTreeMap,BTreeSet};
@@ -23,10 +23,23 @@ pub struct CameraWork{
     pub subdivision_nodes:usize,pub queried_demands:usize,pub colour_pixels:usize,
     pub frame_writes:usize,pub primary_ray_tests:u64,
     pub primary_pixel_writes:u64,pub transported_pixels:u64,
+    pub batch_pairs:usize,pub batch_build_visits:usize,pub batch_sort_comparisons:usize,
+    pub batch_build_nodes:usize,pub batch_snapshot_nodes:usize,pub batch_peak_pending:usize,
+    pub batch_pending:usize,pub batch_rejected:usize,pub batch_accepted:usize,
+    pub batch_leaf_pairs:usize,pub snapshot_demand_reads:usize,
 }
 impl CameraWork{
     fn query_steps(&self)->usize{
-        self.region_visits+self.clip_steps+self.root_guards+self.subdivision_nodes
+        self.region_visits+self.batch_pairs+self.clip_steps+self.root_guards+self.subdivision_nodes
+    }
+    fn record_batch(&mut self,b:&BatchWork){
+        self.batch_pairs+=b.pairs;self.batch_build_visits+=b.build_visits;
+        self.batch_sort_comparisons+=b.sort_comparisons;self.batch_build_nodes+=b.build_nodes;
+        self.batch_snapshot_nodes+=b.snapshot_nodes;self.batch_peak_pending=self.batch_peak_pending.max(b.peak_pending);
+        self.batch_pending=b.pending_pairs;self.batch_rejected+=b.rejected_pairs;
+        self.batch_accepted+=b.accepted_pairs;self.batch_leaf_pairs+=b.leaf_pairs;
+        self.clip_steps+=b.optical.clip_steps;self.root_guards+=b.optical.root_guards;
+        self.subdivision_nodes+=b.optical.subdivision_nodes;
     }
 }
 struct Layout{
@@ -146,12 +159,20 @@ impl Layout{
         Ok(out)
     }
 }
-fn acquire(d:&PlaneDetector,l:&Layout,key:Key,budget:usize,w:&mut CameraWork)->R<Flux>{
+fn acquire_many(d:&PlaneDetector,l:&Layout,keys:&[Key],budget:usize,w:&mut CameraWork)
+    ->R<BTreeMap<Key,Flux>>{
+    if keys.is_empty(){return Ok(BTreeMap::new())}
     let left=budget.checked_sub(w.query_steps()).ok_or("camera optical budget")?;
-    let (v,q)=d.observe_rect(l.rect(key),left)?;
-    w.region_visits+=q.region_nodes;w.clip_steps+=q.clip_steps;
-    w.root_guards+=q.root_guards;w.subdivision_nodes+=q.subdivision_nodes;w.queried_demands+=1;
-    Ok(v)
+    if keys.len()==1{
+        let (v,q)=d.observe_rect(l.rect(keys[0]),left)?;
+        w.region_visits+=q.region_nodes;w.clip_steps+=q.clip_steps;
+        w.root_guards+=q.root_guards;w.subdivision_nodes+=q.subdivision_nodes;
+        w.queried_demands+=1;return Ok(BTreeMap::from([(keys[0],v)]))
+    }
+    let rects:Vec<_>=keys.iter().map(|&k|l.rect(k)).collect();
+    let (v,b)=d.observe_batch(&rects,left)?;
+    w.record_batch(&b);w.queried_demands+=keys.len();
+    Ok(keys.iter().copied().zip(v).collect())
 }
 /// Input spectrum represents point-sampled energy at the bundled CIE
 /// wavelengths, normalized by caller to D65 display XYZ for unit
@@ -209,13 +230,33 @@ pub struct CausticCamera{
     frame:Frame,z:i64,lens:Lens,layout:Layout,spectrum:ReceiverSpectrum,
     flux:BTreeMap<Key,Flux>,admission:Vec<bool>,source:u64,generation:u64,
     dx:i64,den:u128,smooth:bool,
+    progressive:Option<(Vec<Key>,BatchPull)>,
 }
 impl CausticCamera{
     pub fn new(d:&PlaneDetector,c:Camera,z:i64,lens:Lens,spectrum:ReceiverSpectrum,budget:usize)
         ->R<(Self,CameraWork)>{
+        Self::construct(d,c,z,lens,spectrum,budget,None)
+    }
+    /// Start with complete conservative coarse coverage. Subsequent
+    /// refine calls resume the same source/demand cut and present only
+    /// newly admitted or changed unresolved pixels. No world rebuild.
+    pub fn new_progressive(d:&PlaneDetector,c:Camera,z:i64,lens:Lens,spectrum:ReceiverSpectrum,
+        budget:usize,initial_pairs:usize)->R<(Self,CameraWork)>{
+        Self::construct(d,c,z,lens,spectrum,budget,Some(initial_pairs))
+    }
+    fn construct(d:&PlaneDetector,c:Camera,z:i64,lens:Lens,spectrum:ReceiverSpectrum,budget:usize,
+        initial_pairs:Option<usize>)->R<(Self,CameraWork)>{
         let mut w=CameraWork::default();let layout=Layout::new(c,z,&lens,budget,&mut w)?;
-        let mut flux=BTreeMap::new();
-        for &k in layout.reverse.keys(){flux.insert(k,acquire(d,&layout,k,budget,&mut w)?);}
+        let keys:Vec<_>=layout.reverse.keys().copied().collect();
+        let (flux,progressive)=if let Some(limit)=initial_pairs{
+            let rects:Vec<_>=keys.iter().map(|&k|layout.rect(k)).collect();
+            let (mut p,b)=BatchPull::new(d,&rects,budget)?;w.record_batch(&b);
+            let a=p.advance(d,limit,budget)?;w.record_batch(&a);
+            let (v,n)=p.snapshot(d)?;w.batch_snapshot_nodes+=n;w.snapshot_demand_reads+=keys.len();
+            let flux=keys.iter().copied().zip(v).collect();
+            let p=if p.pending()==0{None}else{Some((keys,p))};
+            (flux,p)
+        }else{(acquire_many(d,&layout,&keys,budget,&mut w)?,None)};
         let (_,dx,_)=d.surface.extent();let den=d.denominator();
         let mut codes=Vec::with_capacity(layout.rows.len());
         for i in 0..layout.rows.len(){codes.push(shade(&layout,i,|k|flux[&k],&spectrum,dx,den)?);}
@@ -227,13 +268,70 @@ impl CausticCamera{
         for (p,v) in frame.pixels.iter_mut().zip(codes){p.as_mut().unwrap().rgb=v.unwrap_or([255,0,255]);}
         w.frame_writes=frame.pixels.len();
         Ok((Self{frame,z,lens,layout,spectrum,flux,admission,source:d.owner,
-            generation:d.generation,dx,den,smooth:false},w))
+            generation:d.generation,dx,den,smooth:false,progressive},w))
     }
     pub fn frame(&self)->&Frame{&self.frame}
     pub fn admission(&self)->&[bool]{&self.admission}
     pub fn source_generation(&self)->u64{self.generation}
     pub fn unique_demands(&self)->usize{self.flux.len()}
     pub fn is_smooth(&self)->bool{self.smooth}
+    pub fn pending_pairs(&self)->usize{self.progressive.as_ref().map_or(0,|(_,p)|p.pending())}
+    /// Counts are about incoming optical flux, not visibility of the
+    /// receiver (which is guaranteed here) or calibrated human luminance.
+    /// Positive lower bound certifies illuminated support; zero upper
+    /// bound certifies dark support. Uncertain support is separate.
+    pub fn illumination_admission(&self)->R<IlluminationAdmission>{
+        if self.smooth{return Err("planar illumination statistics only")}
+        let mut s=IlluminationAdmission::default();
+        for (i,row) in self.layout.rows.iter().enumerate(){
+            let positive=row.iter().any(|(k,_)|self.flux[k][0]>0);
+            let possible=row.iter().any(|(k,_)|self.flux[k][1]>0);
+            let admitted=self.admission[i] as usize;
+            if positive{s.positive+=1;s.positive_admitted+=admitted;}
+            else if possible{s.uncertain+=1;s.uncertain_admitted+=admitted;}
+            else{s.dark+=1;s.dark_admitted+=admitted;}
+        }
+        Ok(s)
+    }
+    /// Monotone same-revision refinement. On a budget/error the
+    /// private cut may have advanced, but no partial Frame is
+    /// published. Retry on the same source revision can catch up.
+    /// Snapshot and dependency scan costs are explicit.
+    pub fn refine(&mut self,d:&PlaneDetector,pair_limit:usize,budget:usize)->R<CameraWork>{
+        if d.owner!=self.source||d.generation!=self.generation||self.smooth{
+            return Err("progressive source mismatch")
+        }
+        let next=self.frame.delta.seq.checked_add(1).ok_or("camera sequence")?;
+        let mut w=CameraWork{unique_demands:self.flux.len(),..CameraWork::default()};
+        let mut staged=BTreeMap::new();let mut pixels=BTreeSet::new();
+        let finished=if let Some((keys,p))=&mut self.progressive{
+            let b=p.advance(d,pair_limit,budget)?;w.record_batch(&b);
+            let (v,n)=p.snapshot(d)?;w.batch_snapshot_nodes+=n;w.snapshot_demand_reads+=keys.len();
+            for (&key,value) in keys.iter().zip(v){
+                let old=self.flux[&key];
+                if value==old{continue}
+                if value[0]<old[0]||value[1]>old[1]||value[0]>value[1]{
+                    return Err("nonmonotone camera refinement")
+                }
+                staged.insert(key,value);
+                for &i in &self.layout.reverse[&key]{
+                    w.reverse_links+=1;
+                    if w.reverse_links>budget{return Err("camera refinement dependency budget")}
+                    if !self.admission[i]{pixels.insert(i);}
+                }
+            }
+            p.pending()==0
+        }else{true};
+        let mut codes=Vec::new();
+        for i in pixels{
+            codes.push((i,shade(&self.layout,i,|k|staged.get(&k).copied().unwrap_or(self.flux[&k]),
+                &self.spectrum,self.dx,self.den)?));
+        }
+        w.colour_pixels=codes.len();
+        for (k,v) in staged{self.flux.insert(k,v);}
+        if finished{self.progressive=None;}
+        self.publish(codes,next,&mut w);Ok(w)
+    }
     fn publish(&mut self,codes:Vec<(usize,Option<[u8;3]>)>,next:u64,w:&mut CameraWork){
         let width=self.frame.camera.width;
         self.frame.delta=FrameDelta{owner:self.frame.delta.owner,seq:next,
@@ -255,6 +353,7 @@ impl CausticCamera{
     /// ahead a checkpoint is required. No partial consumer publication.
     pub fn sync(&mut self,d:&PlaneDetector,budget:usize)->R<CameraWork>{
         if self.smooth{return Err("restore planar before sparse source sync")}
+        if self.progressive.is_some(){return Err("finish progressive cut before source sync")}
         let p=d.last.as_ref().ok_or("camera source patch absent")?;
         if d.owner!=self.source||p.owner!=d.owner||p.parent!=self.generation||
             self.generation.checked_add(1)!=Some(p.generation)||p.generation!=d.generation{
@@ -264,8 +363,9 @@ impl CausticCamera{
         let mut w=CameraWork{unique_demands:self.flux.len(),..CameraWork::default()};
         let dirty=self.layout.dirty(self.frame.camera,p,budget,&mut w)?;
         let mut staged=BTreeMap::new();let mut pixels=BTreeSet::new();
-        for key in dirty{
-            let value=acquire(d,&self.layout,key,budget,&mut w)?;
+        let keys:Vec<_>=dirty.into_iter().collect();
+        let acquired=acquire_many(d,&self.layout,&keys,budget,&mut w)?;
+        for (key,value) in acquired{
             if value==self.flux[&key]{continue}
             staged.insert(key,value);
             let deps=&self.layout.reverse[&key];
@@ -289,6 +389,7 @@ impl CausticCamera{
     /// choice of which underlying physical approximation is dominant.
     pub fn qualify_smooth(&mut self,d:&PlaneDetector,error:SmoothError,budget:usize)
         ->R<SmoothReview>{
+        if self.progressive.is_some(){return Err("finish progressive cut before smooth review")}
         if d.owner!=self.source||d.generation!=self.generation{return Err("camera source not synchronized")}
         let next=self.frame.delta.seq.checked_add(1).ok_or("camera sequence")?;
         let mut w=CameraWork{unique_demands:self.flux.len(),..CameraWork::default()};
@@ -345,6 +446,7 @@ impl CausticCamera{
     /// complete geometry path. Layout and colour staging remain dense.
     pub fn recamera(&mut self,d:&PlaneDetector,c:Camera,budget:usize)->R<CameraWork>{
         if self.smooth{return Err("restore planar before camera move")}
+        if self.progressive.is_some(){return Err("finish progressive cut before camera move")}
         if d.owner!=self.source||d.generation!=self.generation{return Err("camera source not synchronized")}
         if c.width!=self.frame.camera.width||c.height!=self.frame.camera.height{
             return Err("camera extent change requires checkpoint")
@@ -353,13 +455,13 @@ impl CausticCamera{
         let mut w=CameraWork::default();
         if c==self.frame.camera{self.publish(vec![],next,&mut w);return Ok(w)}
         let layout=Layout::new(c,self.z,&self.lens,budget,&mut w)?;
-        let mut flux=BTreeMap::new();
+        let mut flux=BTreeMap::new();let mut missing=vec![];
         for &k in layout.reverse.keys(){
             let retained=if layout.pitch==self.layout.pitch{self.flux.get(&k).copied()}else{None};
-            let v=if let Some(v)=retained{w.demand_reuses+=1;v}
-                else{acquire(d,&layout,k,budget,&mut w)?};
-            flux.insert(k,v);
+            if let Some(v)=retained{w.demand_reuses+=1;flux.insert(k,v);}
+            else{missing.push(k);}
         }
+        flux.extend(acquire_many(d,&layout,&missing,budget,&mut w)?);
         let mut codes=Vec::new();
         for i in 0..layout.rows.len(){
             codes.push(shade(&layout,i,|k|flux[&k],&self.spectrum,self.dx,self.den)?);
@@ -393,17 +495,18 @@ impl CausticCamera{
     /// graph and all resulting codes, then publish only changed pixels.
     pub fn relens(&mut self,d:&PlaneDetector,lens:Lens,budget:usize)->R<CameraWork>{
         if self.smooth{return Err("restore planar before lens move")}
+        if self.progressive.is_some(){return Err("finish progressive cut before lens move")}
         if d.owner!=self.source||d.generation!=self.generation{return Err("camera source not synchronized")}
         let next=self.frame.delta.seq.checked_add(1).ok_or("camera sequence")?;
         let mut w=CameraWork::default();
         if lens==self.lens{self.publish(vec![],next,&mut w);return Ok(w)}
         let layout=Layout::new(self.frame.camera,self.z,&lens,budget,&mut w)?;
-        let mut flux=BTreeMap::new();
+        let mut flux=BTreeMap::new();let mut missing=vec![];
         for &k in layout.reverse.keys(){
-            let v=if let Some(&v)=self.flux.get(&k){w.demand_reuses+=1;v}
-                else{acquire(d,&layout,k,budget,&mut w)?};
-            flux.insert(k,v);
+            if let Some(&v)=self.flux.get(&k){w.demand_reuses+=1;flux.insert(k,v);}
+            else{missing.push(k);}
         }
+        flux.extend(acquire_many(d,&layout,&missing,budget,&mut w)?);
         let mut codes=Vec::new();
         for i in 0..layout.rows.len(){codes.push((i,shade(&layout,i,|k|flux[&k],
             &self.spectrum,self.dx,self.den)?));}
@@ -414,6 +517,11 @@ impl CausticCamera{
 }
 /// Reuse the original trusted resident Frame receiver and carry the
 /// corresponding admission bit with the very same patch rectangles.
+#[derive(Clone,Debug,Default)]
+pub struct IlluminationAdmission{
+    pub positive:usize,pub positive_admitted:usize,pub uncertain:usize,pub uncertain_admitted:usize,
+    pub dark:usize,pub dark_admitted:usize,
+}
 pub struct SmoothReview{
     pub work:CameraWork,pub physical_blocked:usize,pub planar_unresolved:usize,
     pub smooth_unresolved:usize,pub reopening_demands:Vec<[[i128;2];2]>,
@@ -482,5 +590,35 @@ mod tests{
         assert_eq!(v.pixels(),cold.frame().pixels());assert_eq!(v.admission(),cold.admission());
         d.advance(0.01,0).unwrap();let w=f.sync(&d,0).unwrap();
         assert_eq!(w.queried_demands,0);assert_eq!(v.apply(&f).unwrap(),0);assert!(v.apply(&f).is_err());
+    }
+}
+
+#[cfg(test)]
+mod progressive_tests{
+    use super::*;
+    use crate::coarse_flow::{DispersiveSurface,SurfaceMode};
+    #[test]fn progressive_shared_frame_matches_full(){
+        let s=DispersiveSurface::new(9,2000,800000,1e-6,9.81,0.000072,
+            vec![SurfaceMode{k:[1,0],amplitude:0.0001,phase:0.0}]).unwrap();
+        let (d,_)=PlaneDetector::new_selected_precise(s,0.,3,4,8,100000,64).unwrap();
+        let c=Camera{origin:[9000,9000,0],focal:10,cx:3,cy:3,width:6,height:6};
+        let lens=Lens{focus:40000,samples:vec![PupilSample{offset:[0,0],weight:1},
+            PupilSample{offset:[4000,0],weight:1}]};
+        let mut bins=vec![0;471];bins[190]=1;bins[250]=1;
+        let spec=ReceiverSpectrum::new(&bins,20).unwrap();
+        let (mut f,_)=CausticCamera::new_progressive(&d,c,20000,lens.clone(),spec,1000000,0).unwrap();
+        let mut v=CausticView::checkpoint(&f).unwrap();
+        let mut old=f.admission().to_vec();
+        while f.pending_pairs()!=0{
+            let w=f.refine(&d,37,1000000).unwrap();
+            assert_eq!(v.apply(&f).unwrap(),w.frame_writes as u64);
+            for (a,b) in old.iter().zip(v.admission()){assert!(!a||*b);}
+            old=v.admission().to_vec();
+        }
+        let (cold,_)=CausticCamera::new(&d,c,20000,lens,spec,1000000).unwrap();
+        assert_eq!(f.flux,cold.flux);assert_eq!(v.pixels(),cold.frame().pixels());
+        assert_eq!(v.admission(),cold.admission());
+        let stats=f.illumination_admission().unwrap();
+        assert_eq!(stats.positive+stats.uncertain+stats.dark,36);
     }
 }
