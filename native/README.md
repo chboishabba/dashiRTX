@@ -176,3 +176,16 @@ Independent executed models:
 [generator](tests/caustic_flow_visual.py). Python/SymPy checks
 and visual inspection performed locally, no CI. Continue to D0/D1
 first native room; do not block on the expanded physics phase.
+
+
+### Source-attributed paper integration controls
+
+See [controlling roadmap](../RTX_P0_ROADMAP.md), "Paper cross-pollination".
+Weighted and paired caustic observations, retained single-plane
+detector patches, exact beam moments and coherent power innovation,
+guided finite reservoir, time flux register/reflux and common-measure
+mass/momentum deposition extend the existing native owners.
+[Independent exact reference](tests/rtx_paper_crosspollination_reference.py)
+was run locally (11,803 checks); native tests remain unexecuted.
+These are restricted finite kernels, not the eight complete paper
+solvers or a physical image. The original D0/D1 gate remains.
