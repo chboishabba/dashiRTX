@@ -3066,3 +3066,151 @@ zero mean and weighted spectral potential-energy diagnostic to
 declared numerical tolerance. Angular frequencies 35.42408275
 and 56.48232578 rad/s; quantization within half length unit.
 This is not a native FFT or nonlinear conservation certificate.
+
+
+## D6c: exact bounded source clipping and retained 369 endpoint pull
+
+Native caustic_chart/plane/clip.rs e61d236b implements checked i128
+homogeneous convex halfspace clipping of the unit SOURCE triangle.
+Original algorithm credit: Ivan E. Sutherland and Gary W. Hodgman,
+Reentrant Polygon Clipping, CACM 17(1), 1974, pp.32–42,
+https://doi.org/10.1145/360767.360802. No donor code copied.
+Four affine detector constraints, at most seven polygon vertices;
+strict half-open constant-coordinate handling, zero-area boundaries
+for nonconstant affine coordinates. Homogeneous crossing with
+opposite signs, gcd reduction, rational shoelace and final outward
+rounding to denominator 4^depth. Same source measure; no division
+by projected Jacobian. Erode/dilate by map-error radius then apply
+Fresnel transmission interval. Checked overflow or unsupported
+intermediate -> full dyadic fallback, never partial clipped result.
+65455b4f integrates default CheckedClip and explicit Dyadic baseline,
+whole-facet guards, separate root/clip/fallback/node counts and
+combined integration budget. One bounded clip attempt can finish
+before its charge is checked; not a hard wall-clock deadline.
+Exact repeated time address returns empty owner/epoch patch with
+zero physical samples or optical acquisition. Static compare and
+moving compare separate.
+
+Independent [clipping reference](native/tests/plane_clip_reference.py)
+aee5e07c blob 065a9cb70f6b484e534d38987aa0b0ad69ce8d0c: 1500 randomized
+fixtures, 4387 exact assertions incl 113 checked-range fallbacks,
+degenerate maps, independent Fraction source clipping and same
+quantization enclosure nesting. Eight moving warm/cold comparisons
+and two static replays (depths 3 and 5). Four moving transitions
+at depth 3: 70,531 clip/guard steps versus 55,069 dyadic visits,
+summed flux interval widths 1,938,352,629 vs 15,648,072,981 integer
+units (same Q20*64 denominator). At depth 5: 70,531 clip/guard
+steps versus 237,901 dyadic visits; widths 3,697,945,628 vs
+63,342,982,513 (same Q20*1024 denominator). No moving fallback in
+those fixtures. Ratios 3.37 counted steps and 17.13 width at depth
+5; depth 3 has MORE clipping steps and tighter widths. GCD and
+integer arithmetic costs differ, not runtime or universal speedup.
+Local [viewed visual proof/control](native/tests/plane_clip.svg)
+0af72d94 (blob 056494fdeddd672a504d8085087f608a3f410925) and
+[generator](native/tests/plane_clip_visual.py) e38ef8e3 (blob
+9dd13a1ce94839cb13a53872371f5436b6f1937a) generated, inspected,
+revised and viewed again. Nominal area 309/800; one-unit map error.
+Depth 5 clip [394,397]/1024 vs dyadic [342,439]/1024; 43 vs 365
+counts. This is a source integration visual, not native camera.
+
+Native region.rs 80dd666d, plane.rs a9e73bd3 and 0cc791b7:
+complete disjoint 3x3 source regions over square-cell pairs of
+triangles, each with detector hull and summed transmission.
+Retained postorder parent/child tree, discover affected ancestor
+union with budget before commit, refresh only those summaries.
+Projected hulls may overlap: measure belongs to source cover.
+observe_rect consumes entirely included node flux, rejects
+disjoint hull, opens only unresolved child/leaf; exact ordinary
+query agrees with flat per-facet sum. new_selected builds retained
+world geometry/tree without dense detector-bin rows at setup or
+evolution. Still dense physical mode synthesis, geometry creation
+and change scan; selected observations are requested separately,
+not automatically revision-patched to a resident pixel frame.
+Existing dense detector path unchanged in ownership, new clipping
+default and region index charged. Static repeated address does
+not resample. Memory O(n²) geometry/region nodes; full overlap
+may require every leaf. For Q visited regions, V visited clip/
+fallback operations, F leaf facets, selected query O(Q+V) at
+bounded arity, with fixed-width integer/gcd cost separate.
+Update ancestor discovery/refresh O(k log n) visits before
+dedup, ordered-set cost charged; dense physical discovery remains.
+Do not infer sublinear whole-frame rendering.
+
+Independent [regional reference](native/tests/plane_region_reference.py)
+49bd5afe exact blob 29e4ebff38c220aa63a36ee69f458420c95cafd9:
+27x27 cells, 1458 facets, 820 region nodes, 12 states with 11
+synthetic single-height edits (NOT a fluid speed test). 214
+coverage/refresh checks, 168 rectangle queries, of which 144
+selected rectangles total 4869 region visits, 1778 terminal
+facets, 62917 leaf integration steps vs 209952 flat facet tests,
+271091 flat steps. Full-cover and far-disjoint cases root only.
+142 ancestor discovery visits and 87 unique refreshes across
+edits. Cold tree and flat query comparisons exact. Setup and
+source evolution are not included; no claim over strong spatial
+index comparator or native timing.
+
+### Conditional smooth geometric residual (same source chart)
+
+On right isosceles source triangles with spacing d, true C² height
+h, Hessian operator norm <= L, each nodal error <= eps, linear
+interpolant h_p, derive |h-h_p| <= L d²+eps by barycentric Taylor,
+||grad h-grad h_p|| <= 2Ld+3eps/d by two finite differences and
+triangle diameter sqrt(2)d. Under 0<eta=n_i/n_t<1, transmitted
+horizontal/downward slope s(p) is radial, magnitude
+tan(phi), phi=theta-asin(eta sin theta), theta=atan ||p||.
+0<=phi<=theta and 0<=dphi/dtheta<=1; radial derivative
+sec²(phi)/(1+||p||²)*dphi/dtheta <=1, tangential factor
+tan(phi)/||p||<=1. Thus s is nonexpansive, including origin.
+For smooth height |h|<=A<D, globally ||grad h||<1 and planar
+slope norm <=sqrt(1/2), no second hit before detector by
+Lipschitz graph argument. Ray map x+(D+h)s(grad h) has same-source
+error <= (Ld²+eps)+(D+A)(2Ld+3eps/d). No singular Jacobian inverse.
+Unpolarized Fresnel T: on slope norm <=1, cos theta>=1/sqrt(2),
+transmitted cosine>=cos theta, each amplitude ratio (u-v)/(u+v)
+has |u'|,|v'|<=1 w.r.t. theta, denominator>=cos theta.
+|dR/dtheta|<=4/(u+v)<6; use conservative 12 Lipschitz bound
+for T wrt gradient. Expand T by min(1,12(2Ld+3eps/d)).
+Standard P1 interpolation estimate context:
+https://people.math.ethz.ch/~hiptmair/tmp/NPDE/NPDE16_Notes/NPDE16_Chapter_V.pdf .
+No novelty claim for classical interpolation or Snell/Fresnel.
+
+SmoothError conditional integer Q20 Hessian/slope and length
+bounds, outward ceilings, owner/revision-bound tokens via
+conditional_smooth_error (300504bf); observe_smooth_rect
+expands hulls and flux bounds, rejects mismatched source epoch.
+This is conditional on the caller actually proving the global
+Hessian, slope, height and SAME nodal reconstruction error,
+including phase rounding. Does not certify those inputs or
+automatically adapt the physical mesh. Conservative global bound
+may be vacuous; as d shrinks Ld improves but fixed nodal error/d
+worsens. Need joint phase/nodal precision and local curvature
+refinement, not endlessly subdivide a fixed approximation.
+Independent 1000 sampled quadratic graphs / 4000 floating
+diagnostic interpolation and vector-optical checks plus one
+symbolic weighted residual; not a continuum proof.
+
+Agda ad762504 RegionalPullbackAlgebra in original
+TrajectoryProjectionCausticExact: homogeneous linear form,
+opposed crossing, shoelace edge split, exact parent replacement.
+ca5e2efe SmoothProjectionResidual in original Snell owner:
+exact ray-map difference decomposition. Classical sources retain
+credit; no new postulates, full polygon topology, machine
+correspondence and real analytic proof remain unaccepted.
+Rust regressions include half-open collapsed maps, tighter
+enclosures, cold replay, refusal, static zero work, selected
+constructor and wrong-owner/stale smooth guard. Native and Agda
+not compiled here; independent Python arithmetic is not native
+execution. No CI, GPU, Lean or SLR changes.
+
+Next controlling work: D0/D1 actual native room still independent
+and immediate. D2/D3 integrate selected endpoint rectangles into
+actual camera/aperture geometry, shared demand union and spectral/
+CIE/Frame delta, not a second renderer. D5/D6c derive authenticated
+local analytic phase/height/Hessian bounds from existing Bishop/
+CORE Fourier producer, implement adaptive geometry acquisition
+with true same-source refinement and source-area weights,
+derivative/critical-type and wave-validity bounds. Do not equate
+more clipping precision with reduced underlying physical error.
+D6a/b original NS369 finite dynamics and nonlinear pressure/
+adaptive particle-grid closure remain. D4 native Vulkan matched
+quality/time/memory. Preserve previous eight-paper attribution.
