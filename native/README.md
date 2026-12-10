@@ -211,3 +211,21 @@ and [viewed visual control](tests/water_caustic.svg) with
 [generator](tests/water_caustic_visual.py) are committed;
 no native image or physical long-wave accuracy claim. No D6c
 requirement blocks the original D0/D1 room.
+
+
+### 2D dispersive water detector
+
+See [controlling roadmap](../RTX_P0_ROADMAP.md), D6c dispersive 2D.
+The native example is source-written and not compiled here:
+
+    cargo run --release --manifest-path native/Cargo.toml --example plane_water_demo -- plane_water_demo 5
+
+It writes 52x52 detector admitted, preview and width PPM frames,
+checks cold/warm and static replay, prints mode/geometry/retained
+term/subdivision and presentation counts. Flux is normalized to
+incident irradiance, diagnostic only, not CIE or a native camera.
+[Reference](tests/plane_water_reference.py) executed locally,
+[viewed SVG](tests/plane_water.svg) and [generator](tests/plane_water_visual.py)
+committed and hash-verified. The reference uses exact quantized planar
+surface optics and a floating linear gravity-capillary mode proposal;
+no certified smooth fluid solution. First room D0/D1 remains immediate.
