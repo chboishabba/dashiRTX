@@ -2771,3 +2771,138 @@ complete paper formalization, no claims of independent proof or
 publication of donor theorems. Cross-pollination remains in
 specialist branch; do not merge wholesale into master or claim
 verified kernel acceptance.
+
+
+## D6c physical surface-to-optics weld: first linear-wave control (2026-12-10)
+
+Native dd1610b5 extends coarse_flow::LinearSurface with exact
+periodic right/left characteristic translation for the classical
+linearized shallow-water equations, c=sqrt(gH), Courant number 1.
+eta=r+l, q/c=r-l; independently rotate characteristic arrays
+with offset rather than integrate arbitrary numerical advection.
+Conserves sums of eta, q/c and eta²+(q/c)². Initial max |r| +
+max |l| <= H/10 controls amplitude, not long-wave/continuum error.
+Optical height uses piecewise-linear nodal reconstruction of these
+samples, a declared separate model. Physical preview scans all n
+samples to detect changed heights; no sparse physics-discovery
+claim. Even an instantaneously flat surface can retain nonzero
+momentum and future influence. No nonlinear pressure, NS, actual
+Cirrus/FLIP/VPM solver, or new Clay result.
+
+Native ad5de1a0 extends caustic_chart with SnellFacet/WaterDetector.
+Periodically continued piecewise-planar height strip; vertical
+uniform incident flux (one unit per equal-width facet), single
+lossless dielectric interface a/b=n_i/n_t, 0<a<b<=16, horizontal
+absorbing detector at depth H, no intervening objects, diffraction,
+multiple reflection, coherence, finite-source or absorption.
+Admissible |height|<=dx/4 and <=H/10, hence |slope|<=1/2.
+For d=dx, h=height difference, R²=b²d²+(b²-a²)h², transmitted
+horizontal/downward slope s=h(R-ad)/(dR+ah²). Since |s|<=|h/d|
+and global Lipschitz <=1/2, no second interface hit before
+detector within periodic continuation. Only one period illuminated;
+detector can extend beyond its horizontal extent. Physical ray
+map affine on each planar facet, separate endpoint pairs at
+normal discontinuities, not forced continuous through vertices.
+Root bracket exact integer Q20 with bounded ranges; monotone
+ratio endpoint bounds, signed floor/ceil. Map error <= maximum
+outward endpoint width on that segment. Erode/dilate bins using
+existing caustic pullback, then multiply nonnegative Fresnel
+transmission brackets T=1-(Rs+Rp)/2 for unpolarized lossless
+incidence. Output flux numerator denominator Q². Does not
+normalize by detector area or equate radiance with flux. No
+Fresnel/Jones amplitude or CIE observer claim.
+Source law attribution: classical linear shallow water (LeVeque
+et al. Clawpack Riemann book,
+https://www.clawpack.org/riemann_book/html/Shallow_water.html );
+classical Snell/Fresnel (Born & Wolf, Principles of Optics;
+https://www.rp-photonics.com/fresnel_equations.html ).
+Original eight-paper author/DOI ledger above unchanged. These
+are restricted physical controls, not their complete algorithms.
+
+Agda 58e25d00 VerticalIncidentFacet in original
+GeometricalOpticsRefractionLensPrismExact proves rational
+tangential/normal numerators, root monotonicity cross-product
+and affine endpoint error identities. ea9b3fd8
+LinearSurfaceConservation in CoarseDynamicsCommutatorExact proves
+list-sum rotation and characteristic energy identity. Source-
+written, not kernel-checked. Real normalization, sqrt interval
+machine correspondence, Lipschitz global non-reentry and full
+model error remain analytic obligations.
+
+WaterDetector owns physical state, facets, immutable detector
+partition, mass intervals, owner and generation. Cold acquisition
+uses binary-search support per facet and evaluates only its
+intersecting bins (not S*m dense pair scan). A time step stages
+changed heights, union of adjacent facets, and old/new support
+ranges before publication. Enforces facet and segment-bin incidence
+budget; refusals leave time, geometry, mass, generation unchanged.
+Physical sample scan and changed-height list construction still
+dense O(n); budget is not a full runtime cap. For n samples,
+m bins, k affected facets and I old+new incidence visits, work
+includes O(n+k log n+k log m+I log m) upper-bound ordered map
+accounting, fixed-range root searches, allocations and changed
+bin copies. Full support/global wave motion may defeat sparsity.
+Cold setup O(n log m+I_cold+m) plus fixed-range roots and allocation.
+3bed6a7c WaterView follows original Frame/ResidentView immediate-
+predecessor and owner protocol using producer-owned last patch;
+checkpoint dense, subsequent apply writes only changed detector
+intervals. Patch cloned once for returned receipt and retained
+producer copy, charge both. No external transport authentication
+or actual RGB/Frame weld. Code diagnostic is not CIE.
+
+Independent local reference b67ad652, exact blob
+ac5e76e512f3cede9eb9383418f09363fc494832:
+water_caustic_reference.py ran 6721 assertions (1000 facet
+fixtures, 6000 high-precision vector-optics endpoint/Fresnel/bin
+checks, 360 conserved states and 360 exact warm/cold detector
+comparisons, one symbolic energy identity). mpmath 60-digit
+comparison with small numerical tolerance is high-precision
+control, not interval proof; warm/cold arithmetic exact integers.
+203939 old+new local segment-bin evaluations vs 320956 cold
+evaluations over same 360 frames (1.57x count ratio). Excludes
+initial build, physical sample scan, sqrt, range/index work,
+memory, presentation and timing. Not native execution.
+[Viewed SVG](native/tests/water_caustic.svg) 6c11462f exact blob
+1b1bffe23821a2d0344b5b67a5e5f05553e7f900; generator a903e11a
+blob 956c5bf8f837d25e4f1c6d3e549ad2c6933759f1. Rendered locally,
+viewed, revised to show signed flux relative to flat water at
+same scale, re-viewed, committed identical blobs. Peak midpoint
+change 0.120 incident-facet units. No strong caustic fold or
+long-wave physical validity claimed for this visual fixture.
+Native source example 6bfc6aa6 generates time x detector
+admitted/preview/status PPM, independent cold check each frame,
+actual changed receiver writes and dense output bytes. Initial
+Gaussian sample generation diagnostic; same integers warm/cold.
+No native compiler or GPU execution; first actual native room
+D0/D1 unchanged.
+
+### Controlling remaining welds after this round
+
+D6c now has a numerical physical-law producer for a restricted
+linear-wave/planar-ray model. Do not replace with another general
+receipt. Next: (1) improve physical validity, actual long-wave
+regime and nonlinear or dispersive free surface with measured
+model error; classical gravity/capillary dispersion and
+finite periodic Galerkin pressure/velocity from original NS369,
+not just arbitrary animated heights. (2) Extend 1D strip to 2D
+surface facets/finite aperture and wavelength-dependent optical
+law, complete visibility and weighted source measure, piecewise
+affine polygon pushforward with certified overlap, folds and
+proper determinant/criticality tests. (3) Use the existing
+fold/paired source and wave owners to control curvature, true
+caustic formation, diffraction and coherence. Weak smooth
+long-wave small-amplitude geometry may not generate strong
+bottom caustics: paraxial derivative
+1+(1-eta)[(h')²+(H+h)h''] stays positive when curvature
+effect small. Do not claim a fold from an illumination bump.
+(4) Weld WaterView detector intervals to actual spectral
+observer and existing Frame/ResidentView patch owner with
+physical flux-to-radiance/area normalization and shared geometry,
+and report CIE admission and actual changed screen writes.
+(5) Introduce sparse characteristic support where physically
+valid, conservative 369 face/time flux registers and nonlinear
+pressure closure, compare to same physical model. D5 source
+fit/OT, manifold/Guided ReSTIR and wave tracing remain actual
+paper producer work, not discharged by these finite controls.
+D4 matched-fidelity resident Vulkan remains unexecuted.
+No SLR, CI, Lean or master merge.
