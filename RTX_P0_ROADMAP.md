@@ -1756,3 +1756,139 @@ rough/angular scattering and coupled coherent/diffuse equations,
 measured radiometry, analytic and native/kernel acceptance, resident
 Vulkan and matched-quality timing. No CI, native Rust or Agda
 execution, GPU benchmarks or SLR edits.
+
+
+## Closed opaque first-hit scene and retained angular cover — 2026-12-10
+
+Native f08ecfdc introduces explicit new_first_hit (legacy independent
+pair semantics preserved). Each distinct separated oriented rectangle
+pair includes all other scene patches as two-sided opaque open-leg
+occluders. Back faces absorb rather than transmit. Unresolved interval
+crossings lower visibility to zero without dropping possible mass.
+The full opaque first-hit model has exclusive angular support and
+therefore a joint row bound rho_i * max_j(w_j), intersected with the
+ordinary complete weighted pair upper bound. The prior now can use
+max reflectance <1 without requiring all pair upper estimates to
+sum below one. Analytic chart/measure correspondence remains external.
+
+eb45f76d adds a retained complete angular cut per receiver leaf:
+five faces of a unit cube in the local orthonormal receiver frame
+cover the outward hemisphere up to null seams. The unnormalized
+direction's cosine mass Jacobian is z/(pi |d|^4). Each angular cell
+has a nearest strictly ordered hit (front-facing source or absorbed),
+escape, or unresolved; unresolved contributes once using the common
+source field upper cap. The complete incoming integral also meets
+the exclusive hemisphere cap. Resolved hit UV intervals consume
+the hull of every intersected source leaf. New angular cells have
+an independent explicit acquisition budget; split replaces a cell
+with both children; old geometry persists across material changes.
+Angular cuts currently clear on blocker edits (pair cuts still
+selectively reopen), and receiver splits retire their old angular cut.
+Maximum 8191 active cells per cut, 262144 across cuts; budget is new
+cell acquisitions, not a time bound. Nearest classifier currently
+refuses a bundle if any candidate is ambiguous even if some of those
+candidates could be proved farther away by a tighter classifier.
+The same nearest opaque-hit classifier supplies first_hit_ray for
+camera observations, not yet a persistent camera/tile implementation.
+d4d0fac8 validates shared blocker chart admissibility and writes tests
+for opaque back-face occlusion, angular replay, joint cap and edit
+reuse. Native tests unexecuted.
+
+Independent executed native/tests/rtx_first_hit_model.py (6ff7dfe7,
+verified exact local/repository blob edf617ef00823d39dc3564ef4f3f70173e1a7709):
+20 axis-aligned rational fixtures, 6400 complete angular cells,
+2337 resolved and 4063 unresolved, 7011 exact ray-label comparisons
+on resolved cells, 19200 point Jacobian enclosures and 20 complete
+mass enclosures of 1. All assertions passed; this is exact rational
+sample checking, not native Q40, arbitrary oriented geometry,
+analytic cube-face integration or completeness of angular admission.
+Formal ecf6dc9a FirstHitAngularCover supplies exclusive finite labels,
+eligible mass <= complete support and common field cap; real geometry,
+null seams, first-hit/area change of variables and machine bounds
+remain open. No Agda kernel execution.
+
+## Actual visual demo milestone — from physical field to camera image
+
+Native integration example oriented_visual_demo.rs (89884f15,
+9802623d) is source-written against the actual first-hit scene owner,
+not the old per-pixel toy renderer. Five separated rectangular
+patches (floor/back/two side walls/emitter), movable opaque blocker,
+three declared synthetic point-energy spectral bins 450/550/610 nm,
+48x32 perspective-camera pixels. Uses the original CIE observer and
+Q40->Q80 energy numerator conversion; no invented RGB lighting
+operator. This first demo consumes solved diffuse domain enclosures
+directly at the camera, not the mixed coherent acquisition loop.
+Coarse, refined, moved-warm and moved-cold stages generate separate
+admitted, midpoint diagnostic preview and status PPMs. White status
+means admitted surface code; amber spectral unresolved; magenta
+geometry unresolved; dark grey escape/absorbed. Midpoint is explicitly
+noncertified, not a substitute for admission. Same-scene prior admitted
+codes must persist; warm/cold common admitted codes must match;
+zero common admitted surface pixels is inconclusive. The example
+currently rerenders camera pixels each stage; no resident presentation
+or performance claim.
+
+Independent ACTUAL sampled reference render executed with NumPy:
+native/tests/rtx_visual_reference.py (08a35f77, verified blob
+1d07175a659e98f25c06d8732ca973ef57fcabeb), generated
+native/tests/oriented_visual_reference.svg (25e43893, verified blob
+e1b83c7271fa4106818a6bcea4eadc0d2e951910). Same room and blocker
+x=4 -> x=7, 720 quadrature sites, 3 spectral point bins, 96x64 pixels;
+2696 changed pixels. Finite sampled upper row sums after material
+weight 0.5295914253519527 and 0.5342892014269034; floating residual
+rounded to zero after 40 updates. This is a deliberately separate
+floating finite quadrature/nearest-site reference, not a continuous
+error bound, native renderer output, speed comparison, or measured
+radiometry. Its purpose is an actual visual target and shadow/colour
+motion sanity check. Uses bundled CIE rows and a floating standard
+XYZ-to-sRGB matrix; exact admission only in the native observer.
+
+### Demo-first execution gates (supersede broad feature accumulation)
+
+D0 — Local build closure: pin the sibling dashiCORE native_fourier
+revision, cargo test --release for standalone and integration crates;
+repair native compilation, range refusals and actual first-hit/
+revision regressions. No CI. Execute relevant Agda modules separately;
+do not label the analytic continuum premises closed by finite proofs.
+
+D1 — First physical CPU image: run the new integration example; commit
+actual PPM or converted PNG images and exact command/head/receipt.
+Require nonzero admitted surface pixels (not escape), show explicit
+unresolved status, demonstrate visible direct/indirect diffuse
+illumination and blocker motion. Keep diagnostic preview separate.
+Current source is ready for build qualification; no native frame
+has been produced in this environment.
+
+D2 — Improve admission before adding materials: measure geometry vs
+spectral unresolved counts and width; tighten near/far candidate
+dominance, source-side angular cover, spatial receiver subdivision,
+upstream dependency refinement. Use bounded scheduling until a
+predeclared coverage target (initial target >=90% of geometrically
+resolved surface pixels at 48x32) or report the remaining width/cap
+blockers. Never admit approximate codes as exact. Compare against
+independent dense same-model reference and warm/cold new scene;
+point-sampled reference is diagnostic, not exact continuum oracle.
+
+D3 — Persistent visual consumer: weld actual camera hit/domain and
+spectral receipts into existing Frame/ResidentView, tile incidence
+and generation-safe patches. Move blocker/light and camera; verify
+cold/warm matched admitted output, no stale pixels, report row/term/
+angular acquisitions, dirty tiles, memory and bytes separately.
+Incremental scene transport is source-written; demo currently
+rerenders every pixel.
+
+D4 — Resident Vulkan: lower bounded kernels and presentation through
+existing native device infrastructure, compile on actual RX 580,
+qualify arithmetic and host/device lifecycle, then measure cold vs
+warm frame time and matched quality vs an ordinary reference.
+No unmeasured RTX-like or GPU performance claims.
+
+D5 — Extend image content only after D1–D3: geometric reflected
+next-hit paths and frame closure, specular dielectric/mirror demo,
+then rough/angular scattering and fully coupled diffuse/coherent
+spectral equations. General mesh/virtual geometry composition,
+automatic registration and measured calibration remain separate.
+No need to finish all D5 before demonstrating restricted diffuse
+transport. Analytic continuum and Agda acceptance proceed alongside
+native implementation; current finite lemmas not kernel accepted.
+No SLR changes, CI, native compiler or GPU execution.
