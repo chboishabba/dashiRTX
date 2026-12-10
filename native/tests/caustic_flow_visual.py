@@ -33,5 +33,4 @@ def render():
     text(30,585,'Both conserve total mass 24. Keep boundary flux and hidden moments; averages alone fail.')
     out.append('</svg>');return '\n'.join(out)+'\n'
 
-
 if __name__=='__main__':Path(sys.argv[1]).write_text(render())
