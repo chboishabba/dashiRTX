@@ -9,7 +9,7 @@ import mpmath as mp
 Q=1<<20
 mp.mp.dps=55
 
-def facet(n,j,dx,D,heights,a=3,b=4):
+def facet(n,j,dx,D,heights,a=3,b=4,projection_scale=1):
     x=j//2%n;y=j//2//n
     v=[(x,y),(x+1,y),(x,y+1)] if j%2==0 else [(x+1,y+1),(x,y+1),(x+1,y)]
     h=[heights[(yy%n)*n+xx%n] for xx,yy in v];sgn=1-2*(j%2)
@@ -19,9 +19,9 @@ def facet(n,j,dx,D,heights,a=3,b=4):
     for xy,z in zip(v,h):
         point=[]
         for x,k in zip(xy,g):
-            nd=[((D+z)*k*(r-a*dx*Q),dx*r+a*gg*Q) for r in (l,u)]
+            nd=[((D+z)*k*(r-a*dx*Q)*projection_scale,dx*r+a*gg*Q) for r in (l,u)]
             lo=min(x//y for x,y in nd);hi=max(-(-x//y) for x,y in nd)
-            point.append(x*dx+lo);e=max(e,hi-lo)
+            point.append(x*dx*projection_scale+lo);e=max(e,hi-lo)
         p.append(tuple(point))
     def refl(n0,n1,d0,d1):
         lo=0 if n0<=0<=n1 else min(abs(n0),abs(n1));hi=max(abs(n0),abs(n1))
