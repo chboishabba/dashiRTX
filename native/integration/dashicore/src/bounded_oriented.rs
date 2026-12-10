@@ -753,7 +753,13 @@ impl OrientedSceneResident {
                 // Difference of two integrals of the SAME old field;
                 // independent signed interval subtraction is conservative.
                 let x=self.nodes[self.roots[j]].field;
-                let d=a.mass.mul(x)?.sub(self.root_mass[&(i,j)].mul(x)?)?;
+                let mut d=a.mass.mul(x)?.sub(self.root_mass[&(i,j)].mul(x)?)?;
+                // Insertion/removal of an opaque blocker is globally
+                // monotone on the unchanged physical scene. Replacement
+                // need not be monotone; retain its full signed interval.
+                let [l,h]=d.endpoints();
+                if old.is_none(){d=I::new(l,h.min(0))?;}
+                else if replacement.is_none(){d=I::new(l.max(0),h)?;}
                 defect[i]=defect[i].add(self.surfaces[i].reflectance.mul(d)?)?;
                 root_mass.insert((i,j),a.mass);work.recertified_pairs+=1;
                 work.kernel_cells+=a.work.cells;work.blocker_tests+=a.work.blocker_tests;
@@ -813,8 +819,26 @@ mod scene_tests{
         let (_,w)=scene.tighten(0,1,0).unwrap();assert_eq!(w.acquired,1);
         assert_eq!(scene.retained_terms(),2);
         let (_,w)=scene.tighten(0,0,0).unwrap();assert_eq!(w.acquired,0);
+        let before=scene.field(0).unwrap();
         scene.edit_blocker(0,None,3).unwrap();
+        assert!(scene.field(0).unwrap().endpoints()[0]>=before.endpoints()[0]);
         assert_eq!(scene.tighten(0,1,0).unwrap().1.acquired,1);
+        let before=scene.field(0).unwrap();
+        scene.edit_blocker(0,Some(crossing),3).unwrap();
+        assert!(scene.field(0).unwrap().endpoints()[1]<=before.endpoints()[1]);
+    }
+    #[test]fn dependency_probe_shares_term_budget(){
+        let a=OrientedPatch::new([0,0,0],[4,0,0],[0,4,0]).unwrap();
+        let b=OrientedPatch::new([0,4,10],[4,0,0],[0,-4,0]).unwrap();
+        let surfaces=[a,b].into_iter().map(|patch|OrientedSurface{
+            patch,emission:one(),reflectance:I::ratio(1,2).unwrap()}).collect();
+        let mut scene=OrientedSceneResident::new(surfaces,vec![],3,64,128).unwrap();
+        let old=scene.field(0).unwrap();
+        let (z,hint,w,_)=scene.probe_point(0,[I::ratio(1,2).unwrap();2],2,0).unwrap();
+        assert!(w.acquired<=2);
+        assert_eq!(w.dependency_rows,1);
+        assert_eq!(hint,Some(1));
+        assert!(z.endpoints()[0]>=old.endpoints()[0]&&z.endpoints()[1]<=old.endpoints()[1]);
     }
     #[test]fn weighted_admission_and_signed_emission_revision(){
         let p=OrientedPatch::new([0,0,0],[4,0,0],[0,4,0]).unwrap();
