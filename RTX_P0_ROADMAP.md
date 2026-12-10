@@ -2574,3 +2574,45 @@ These are algorithmic/physical comparators, not adopted implementation
 or evidence of relative speed. Preserve classical finite-volume/reflux,
 LES stress, pushforward measure, fold normal form and binary search
 attribution, plus previous source ledgers. No universal optimality.
+
+
+### Same-round heightfield-to-caustic continuation
+
+e5a43cc4/7b46c620 extend the existing caustic_chart with a restricted
+continuous piecewise-affine paraxial HeightRayChart. Source nodes
+equally spaced, projected y_j=base*j+gain*(h_(j+1)-h_(j-1)),
+clamped endpoint slopes, uniform unit flux per source segment.
+This is the slope-dependent small-angle/fixed-depth approximation
+with a declared gain, not the exact physical Snell map; derive
+physical gain from spacing, indices and propagation distance and
+bound slope/depth/normal/refraction errors before admission. Linear
+interpolation of nodal projected positions admits reversed and
+collapsed segments. Detector mass per segment = overlap length /
+absolute projected width; a collapsed segment is a unit atom in
+exactly one half-open bin. Outward integer interval at supplied
+scale; no division by zero. Source measure, gain/units and boundary
+convention explicit. Signed local height edit changes at most two
+projected nodes and four adjacent segments. Retain one reusable
+HeightRayDelta with old/new endpoints, evaluate per-bin old/new
+contribution endpoints and replace exactly in the retained total.
+No single-bin mutation that loses old geometry before other bins
+consume it. Owner/sequence and detector inverse incidence still
+external; initial bin mass scans all segments, bin discovery not
+free. This is a numerical seam toward D6c, not a time-integrated
+fluid-to-water renderer. Fluid state and height not equated.
+
+Independent height_ray_reference.py d5b34367 (blob
+421aea7c17f69df93ac1ebafc7c81ca59f42551f), exact Fraction source-
+coordinate clipping vs projected interval and outward Q10 mass
+bounds. 100 fixtures, 2000 local edits, 8000 bin updates, 22000
+assertions. Warm endpoint sums equal full cold sums; exact affine
+mass contained; all untouched nodes/segments unchanged. 58352
+old+new local segment evaluations vs 264240 cold evaluations
+(4.53x ratio, excludes initial acquisition, bin selection, memory,
+geometry update and actual execution overhead). No native timing
+or full scene, exact Snell, wave, physical fluid or continuum claim.
+Combined independent checks this round 62329. Actual next weld is
+bind HeightRayChart to existing source summary, stable world
+surface IDs, physical refraction receipt and detector reverse
+incidence, not another generic model. Formal pullback and
+shared-face proof remain unexecuted; native and Agda not accepted.
