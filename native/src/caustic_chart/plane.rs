@@ -44,8 +44,8 @@ impl SmoothError{
     }
     pub fn map_radius(self)->i128{self.map}
     pub fn transmission_radius(self)->u128{self.trans}
-    fn expand(self,mut f:Facet)->Facet{
-        f.e+=self.map;
+    fn expand(self,mut f:Facet,projection_scale:i128)->Facet{
+        f.e+=self.map*projection_scale;
         f.t=[f.t[0].saturating_sub(self.trans),(f.t[1]+self.trans).min(SNELL_Q)];f
     }
 }
@@ -58,7 +58,7 @@ fn vertices(n:usize,id:usize)->[[usize;2];3]{
     else{[[x+1,y+1],[x,y+1],[x+1,y]]}
 }
 impl Facet{
-    fn new(n:usize,id:usize,dx:i64,depth:i64,heights:&[i64],a:i64,b:i64)->R<Self>{
+    fn new(n:usize,id:usize,dx:i64,depth:i64,heights:&[i64],a:i64,b:i64,projection_scale:i128)->R<Self>{
         if a<=0||a>=b||b>16{return Err("plane indices")}
         let v=vertices(n,id);
         let h=v.map(|[x,y]|heights[(y%n)*n+x%n]);
@@ -72,11 +72,11 @@ impl Facet{
         let [rl,rh]=sqrt_bracket(rad*SNELL_Q*SNELL_Q).map(|x|x as i128);
         let mut p=[[0;2];3];let mut e=0;
         for j in 0..3{for k in 0..2{
-            let num=|r|i128::from(depth+h[j])*g[k]*(r-a*d*q);
+            let num=|r|i128::from(depth+h[j])*g[k]*(r-a*d*q)*projection_scale;
             let den=|r|d*r+a*gg*q;
             let lo=num(rl).div_euclid(den(rl)).min(num(rh).div_euclid(den(rh)));
             let hi=ceil_div(num(rl),den(rl)).max(ceil_div(num(rh),den(rh)));
-            p[j][k]=v[j][k] as i128*d+lo;e=e.max(hi-lo);
+            p[j][k]=v[j][k] as i128*d*projection_scale+lo;e=e.max(hi-lo);
         }}
         let s=reflect_bounds([a*d*q-rh,a*d*q-rl],[a*d*q+rl,a*d*q+rh]);
         let r=reflect_bounds([b*b*d*q-a*rh,b*b*d*q-a*rl],
@@ -84,6 +84,8 @@ impl Facet{
         let t=[SNELL_Q-(s[1]+r[1]+1)/2,SNELL_Q-(s[0]+r[0])/2];
         Ok(Self{p,e,t})
     }
+    /// Coordinates in the detector owner's projection subunits.
+    /// Divide by PlaneDetector::projection_scale() for world units.
     pub fn projected(&self)->(Triangle,i128){(self.p,self.e)}
     fn support(&self,edges:&[i128],axis:usize)->(usize,usize){
         let lo=self.p.iter().map(|v|v[axis]).min().unwrap()-self.e;
@@ -151,13 +153,14 @@ pub struct PlaneDetector{
     x:Vec<i128>,y:Vec<i128>,a:i64,b:i64,depth:u8,masses:Vec<[u128;2]>,
     owner:u64,generation:u64,last:Option<PlanePatch>,
     terms:Vec<Vec<(usize,[u128;2])>>,term_count:usize,method:IntegrationMethod,
-    regions:region::Tree,
+    regions:region::Tree,projection_scale:i128,
 }
 impl PlaneDetector{
     fn partition(e:&[i128])->bool{
         (2..=2049).contains(&e.len())&&e.iter().all(|v|v.abs_diff(0)<=1_000_000_000_000)&&
             e.windows(2).all(|w|w[0]<w[1])
     }
+    pub fn projection_scale(&self)->i128{self.projection_scale}
     pub fn denominator(&self)->u128{SNELL_Q*(1u128<<(2*self.depth))}
     pub fn masses(&self)->&[[u128;2]]{&self.masses}
     pub fn facets(&self)->&[Facet]{&self.facets}
@@ -208,27 +211,36 @@ impl PlaneDetector{
         a:i64,b:i64,depth:u8,budget:usize,method:IntegrationMethod)->R<(Self,PlaneWork)>{
         if !Self::partition(&x)||!Self::partition(&y)||
             (x.len()-1)*(y.len()-1)>1_000_000{return Err("plane detector extent")}
-        Self::build(surface,time,x,y,a,b,depth,budget,method)
+        Self::build(surface,time,x,y,a,b,depth,budget,method,1)
     }
     /// Construct the retained world/source hierarchy without acquiring
     /// any dense detector bins. Selected observations use observe_rect.
     /// Physical mode sampling and facet construction remain dense.
     pub fn new_selected(surface:DispersiveSurface,time:f64,a:i64,b:i64,depth:u8,budget:usize)
         ->R<(Self,PlaneWork)>{
-        Self::build(surface,time,vec![],vec![],a,b,depth,budget,IntegrationMethod::CheckedClip)
+        Self::new_selected_precise(surface,time,a,b,depth,budget,1)
+    }
+    /// Refine only projected arithmetic, not the physical surface mesh.
+    /// The projection scale is immutable for a retained owner; all
+    /// public detector rectangles remain in original world units.
+    pub fn new_selected_precise(surface:DispersiveSurface,time:f64,a:i64,b:i64,depth:u8,budget:usize,projection_scale:i128)
+        ->R<(Self,PlaneWork)>{
+        Self::build(surface,time,vec![],vec![],a,b,depth,budget,IntegrationMethod::CheckedClip,projection_scale)
     }
     fn build(surface:DispersiveSurface,time:f64,x:Vec<i128>,y:Vec<i128>,
-        a:i64,b:i64,depth:u8,budget:usize,method:IntegrationMethod)->R<(Self,PlaneWork)>{
-        if depth>10{return Err("plane integration precision")}
+        a:i64,b:i64,depth:u8,budget:usize,method:IntegrationMethod,projection_scale:i128)->R<(Self,PlaneWork)>{
+        if depth>10||!(1..=1024).contains(&projection_scale){return Err("plane integration precision")}
+        let x:Vec<_>=x.into_iter().map(|v|v*projection_scale).collect();
+        let y:Vec<_>=y.into_iter().map(|v|v*projection_scale).collect();
         let(n,dx,h)=surface.extent();let count=2*n*n;
         if count>budget{return Err("plane facet budget")}
         let (heights,terms)=surface.sample(time)?;
-        let facets=(0..count).map(|id|Facet::new(n,id,dx,h,&heights,a,b)).collect::<R<Vec<_>>>()?;
+        let facets=(0..count).map(|id|Facet::new(n,id,dx,h,&heights,a,b,projection_scale)).collect::<R<Vec<_>>>()?;
         let owner=crate::NEXT_OWNER.fetch_update(std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,|v|v.checked_add(1)).map_err(|_|"plane owner")?;
         let regions=region::Tree::new(n,&facets);
         let mut d=Self{surface,time,heights,facets,x,y,a,b,depth,masses:vec![],
-            owner,generation:0,last:None,terms:Vec::with_capacity(count),term_count:0,method,regions};
+            owner,generation:0,last:None,terms:Vec::with_capacity(count),term_count:0,method,regions,projection_scale};
         let mut work=PlaneWork{mode_terms:terms,samples:n*n,facets:count,facet_candidates:count,region_refreshes:d.regions.nodes.len(),..PlaneWork::default()};
         let mut masses=vec![[0u128;2];d.x.len().saturating_sub(1)*d.y.len().saturating_sub(1)];
         for &f in &d.facets{
@@ -272,6 +284,7 @@ impl PlaneDetector{
     fn pull(&self,rect:[[i128;2];2],error:Option<SmoothError>,budget:usize)
         ->R<([u128;2],PlaneWork)>{
         if rect.iter().any(|r|!Self::partition(r)){return Err("plane pull rectangle")}
+        let rect=rect.map(|r|r.map(|v|v*self.projection_scale));
         let scale=1u128<<(2*self.depth);
         let mut work=PlaneWork::default();let mut out=[0;2];
         let mut stack=vec![self.regions.root];
@@ -281,7 +294,7 @@ impl PlaneDetector{
                 return Err("plane pull budget")
             }
             let node=&self.regions.nodes[id];
-            let sum=if let Some(e)=error{node.sum.expanded(e.map,e.trans)}else{node.sum};
+            let sum=if let Some(e)=error{node.sum.expanded(e.map*self.projection_scale,e.trans)}else{node.sum};
             if sum.outside(rect){continue}
             if sum.inside(rect){
                 for k in 0..2{out[k]+=scale*sum.t[k];}continue
@@ -289,7 +302,7 @@ impl PlaneDetector{
             if let Some(i)=node.cell{
                 for j in [2*i,2*i+1]{
                     work.facets+=1;
-                    let f=if let Some(e)=error{e.expand(self.facets[j])}else{self.facets[j]};
+                    let f=if let Some(e)=error{e.expand(self.facets[j],self.projection_scale)}else{self.facets[j]};
                     let left=budget-work.region_nodes;
                     let v=self.integrate(f,rect,&mut work,left)?;
                     for k in 0..2{out[k]+=v[k];}
@@ -324,7 +337,7 @@ impl PlaneDetector{
         let mut totals:BTreeMap<usize,[[u128;2];2]>=BTreeMap::new();
         let mut edits=Vec::new();
         for id in dirty{
-            let f=Facet::new(n,id,dx,h,&heights,self.a,self.b)?;
+            let f=Facet::new(n,id,dx,h,&heights,self.a,self.b,self.projection_scale)?;
             if f==self.facets[id]{continue}
             work.facets+=1;
             let mut row=Vec::new();
@@ -352,8 +365,8 @@ impl PlaneDetector{
         let (regions,visits)=self.regions.affected(edits.iter().map(|v|v.0),budget)?;
         work.region_nodes=visits;work.region_refreshes=regions.len();
         let hull=|f:Facet|std::array::from_fn(|k|{
-            [f.p.iter().map(|v|v[k]).min().unwrap()-f.e,
-             f.p.iter().map(|v|v[k]).max().unwrap()+f.e]
+            [(f.p.iter().map(|v|v[k]).min().unwrap()-f.e).div_euclid(self.projection_scale),
+             ceil_div(f.p.iter().map(|v|v[k]).max().unwrap()+f.e,self.projection_scale)]
         });
         let support=edits.iter().map(|(i,f,_)|(hull(self.facets[*i]),hull(*f))).collect();
         for (i,f,row) in edits{self.facets[i]=f;self.terms[i]=row;}
@@ -448,5 +461,28 @@ mod region_pull_tests{
             d.advance(t,0).unwrap();
             assert!(d.observe_smooth_rect(rect,err,100000).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod projection_precision_tests{
+    use super::*;
+    use crate::coarse_flow::{DispersiveSurface,SurfaceMode};
+    #[test]fn finer_projection_keeps_world_coordinates_and_zero_replay(){
+        let s=DispersiveSurface::new(9,2000,800000,1e-6,9.81,0.000072,
+            vec![SurfaceMode{k:[1,0],amplitude:0.0001,phase:0.0}]).unwrap();
+        let (a,_)=PlaneDetector::new_selected(s.clone(),0.,3,4,8,100000).unwrap();
+        let (mut b,_)=PlaneDetector::new_selected_precise(s,0.,3,4,8,100000,64).unwrap();
+        assert_eq!(b.projection_scale(),64);
+        for (f,g) in a.facets().iter().zip(b.facets()){
+            assert_eq!(f.t,g.t);
+            for j in 0..3{for k in 0..2{
+                assert!(f.p[j][k]*64<=g.p[j][k]);
+                assert!(g.p[j][k]<=64*(f.p[j][k]+f.e));
+            }}
+        }
+        let rect=[[-100000,100000],[-100000,100000]];
+        assert_eq!(a.observe_rect(rect,1000).unwrap().0,b.observe_rect(rect,1000).unwrap().0);
+        assert!(b.advance(0.,0).unwrap().support.is_empty());
     }
 }
