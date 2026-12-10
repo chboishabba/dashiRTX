@@ -352,11 +352,15 @@ pub struct OrientedSceneWork {pub acquired:usize,pub refreshed:usize,
     pub opened:usize,pub blocker_tests:usize}
 #[derive(Clone,Copy,Debug,Default)]
 pub struct OrientedSceneRevisionWork{pub recertified_pairs:usize,pub retained_pairs:usize,
-    pub dirty_terms:usize,pub kernel_cells:usize,pub blocker_tests:usize}
+    pub dirty_terms:usize,pub kernel_cells:usize,pub blocker_tests:usize,
+    pub transported_nodes:usize}
+/// Checked positive diagonal scaling of the complete root comparison.
+#[derive(Clone,Debug)]
+struct SceneCertificate{q:I,weights:Vec<I>,row_upper:Vec<I>,caps:Vec<I>}
 pub struct OrientedSceneResident {
     blockers:Vec<Surface>, surfaces:Vec<OrientedSurface>, regions:BTreeMap<(usize,usize),OrientedRegion>,
     root_mass:BTreeMap<(usize,usize),I>, nodes:Vec<FieldNode>,
-    roots:Vec<usize>, cuts:BTreeMap<usize,SceneCut>, q:I,
+    roots:Vec<usize>, cuts:BTreeMap<usize,SceneCut>, certificate:SceneCertificate,
     generation:u64, node_limit:usize, term_limit:usize, sweep_cursor:usize,
 }
 fn field_hull(a:I,b:I)->R<I>{
@@ -369,21 +373,72 @@ fn endpoint_replace(total:I,old:I,new:I)->R<I>{
         h.checked_sub(b).and_then(|v|v.checked_add(d)).ok_or("scene upper replacement")?)
 }
 impl OrientedSceneResident {
-    fn prior(surfaces:&[OrientedSurface],mass:&BTreeMap<(usize,usize),I>)->R<(I,I)>{
-        let mut q=0;let mut e=0;
+    // Candidate search is bounded and is NOT a spectral-radius
+    // decision procedure. Every admitted candidate is checked afresh
+    // with outward Q40 arithmetic against the complete upper matrix.
+    fn prior(surfaces:&[OrientedSurface],mass:&BTreeMap<(usize,usize),I>)->R<SceneCertificate>{
+        let n=surfaces.len();
+        let mut a=vec![vec![zero();n];n];
         for (i,s) in surfaces.iter().enumerate(){
             if s.emission.endpoints()[0]<0||s.reflectance.endpoints()[0]<0||
                 s.reflectance.endpoints()[1]>SCALE{return Err("scene material")}
-            let mut row=zero();
-            for j in 0..surfaces.len(){if i!=j{
-                row=row.add(*mass.get(&(i,j)).ok_or("scene missing interaction")?)?;
+            for j in 0..n{if i!=j{
+                let m=*mass.get(&(i,j)).ok_or("scene missing interaction")?;
+                if m.endpoints()[0]<0||m.endpoints()[1]>SCALE{return Err("scene mass")}
+                a[i][j]=I::exact(m.mul(s.reflectance)?.endpoints()[1]);
             }}
-            q=q.max(row.mul(s.reflectance)?.endpoints()[1]);
-            e=e.max(s.emission.endpoints()[1]);
         }
-        if q>=SCALE{return Err("scene combined row contraction not certified")}
-        let cap=I::exact(e).quotient(I::exact(SCALE-q))?.endpoints()[1];
-        Ok((I::new(0,q)?,I::new(0,cap)?))
+        let mut weights=vec![one();n];
+        for step in 0..=64{
+            let mut q=0;let mut rows=Vec::with_capacity(n);let mut e=0;
+            for i in 0..n{
+                let mut row=zero();
+                for j in 0..n{row=row.add(a[i][j].mul(weights[j])?)?;}
+                let upper=I::exact(row.endpoints()[1]);
+                q=q.max(upper.quotient(weights[i])?.endpoints()[1]);
+                e=e.max(I::exact(surfaces[i].emission.endpoints()[1])
+                    .quotient(weights[i])?.endpoints()[1]);
+                rows.push(upper);
+            }
+            if q<SCALE{
+                let r=I::exact(e).quotient(I::exact(SCALE-q))?;
+                let caps=weights.iter().map(|&w|Ok(I::exact(w.mul(r)?.endpoints()[1])))
+                    .collect::<R<Vec<_>>>()?;
+                return Ok(SceneCertificate{q:I::new(0,q)?,weights,row_upper:rows,caps})
+            }
+            if step==64{break}
+            // Truncated positive Neumann candidate: w <- 1+A w.
+            // The cap refuses excessive dynamic range before growth.
+            let next=rows.iter().map(|&x|Ok(I::exact(x.add(one())?.endpoints()[1])))
+                .collect::<R<Vec<_>>>()?;
+            if next.iter().any(|x|x.endpoints()[1]>SCALE*(1i128<<20)){break}
+            weights=next;
+        }
+        Err("scene combined weighted row contraction not certified")
+    }
+    // Signed residual of a revision evaluated on the OLD solution:
+    // delta = (I-T_new)^-1 defect. Nonnegative T_new and the checked
+    // weighted contraction give a signed global box, then a local row
+    // constraint. Never meet old and new physical witnesses directly.
+    fn transport_fields(&self,materials:&[OrientedSurface],cert:&SceneCertificate,
+        defect:&[I])->R<Vec<I>>{
+        let mut lo=0;let mut hi=0;
+        for (i,&d) in defect.iter().enumerate(){
+            let [l,h]=d.quotient(cert.weights[i])?.endpoints();
+            lo=lo.min(l);hi=hi.max(h);
+        }
+        let normalized=I::new(lo,hi)?.quotient(I::exact(SCALE-cert.q.endpoints()[1]))?;
+        let mut shifts=Vec::with_capacity(defect.len());
+        for i in 0..defect.len(){
+            let global=normalized.mul(cert.weights[i])?;
+            let local=defect[i].add(normalized.mul(I::new(0,cert.row_upper[i].endpoints()[1])?)?)?;
+            shifts.push(meet(global,local)?);
+        }
+        self.nodes.iter().map(|n|{
+            let i=n.surface;
+            let prior=I::new(materials[i].emission.endpoints()[0],cert.caps[i].endpoints()[1])?;
+            meet(prior,n.field.add(shifts[i])?)
+        }).collect()
     }
     pub fn new(surfaces:Vec<OrientedSurface>,blockers:Vec<Surface>,
         pair_cells:usize,node_limit:usize,term_limit:usize)->R<Self>{
@@ -399,18 +454,19 @@ impl OrientedSceneResident {
             let a=r.acquire(full_domain(),0,pair_cells)?;
             root_mass.insert((i,j),a.mass);regions.insert((i,j),r);
         }}}
-        let (q,cap)=Self::prior(&surfaces,&root_mass)?;
+        let certificate=Self::prior(&surfaces,&root_mass)?;
         let nodes=surfaces.iter().enumerate().map(|(surface,s)|Ok(FieldNode{
             surface,domain:full_domain(),parent:None,children:None,
-            field:I::new(s.emission.endpoints()[0],cap.endpoints()[1])?
+            field:I::new(s.emission.endpoints()[0],certificate.caps[surface].endpoints()[1])?
         })).collect::<R<Vec<_>>>()?;
         let roots=(0..surfaces.len()).collect();
         Ok(Self{blockers,surfaces,regions,root_mass,nodes,roots,cuts:BTreeMap::new(),
-            q,generation:0,node_limit,term_limit,sweep_cursor:0})
+            certificate,generation:0,node_limit,term_limit,sweep_cursor:0})
     }
     pub fn roots(&self)->&[usize]{&self.roots}
     pub fn generation(&self)->u64{self.generation}
-    pub fn contraction(&self)->I{self.q}
+    pub fn contraction(&self)->I{self.certificate.q}
+    pub fn contraction_weights(&self)->&[I]{&self.certificate.weights}
     pub fn field(&self,node:usize)->R<I>{Ok(self.nodes.get(node).ok_or("scene node")?.field)}
     pub fn domain(&self,node:usize)->R<Domain>{Ok(self.nodes.get(node).ok_or("scene node")?.domain)}
     pub fn retained_terms(&self)->usize{self.cuts.values().map(|c|c.terms.len()).sum()}
@@ -575,19 +631,26 @@ impl OrientedSceneResident {
         result.ok_or("scene missing point")
     }
     /// Material edits change the physical witness. Re-certify the
-    /// combined row contraction and reset all fields to a valid prior.
+    /// combined weighted contraction and transport old fields by a
+    /// signed residual enclosure, intersected with the new prior.
     /// Preserve all source partitions and geometry terms; old best
     /// meets are discarded lazily after complete term refresh.
     pub fn edit_material(&mut self,surface:usize,emission:I,reflectance:I)->R<()>{
         let mut materials=self.surfaces.clone();
         let s=materials.get_mut(surface).ok_or("scene surface")?;
         s.emission=emission;s.reflectance=reflectance;
-        let (q,cap)=Self::prior(&materials,&self.root_mass)?;
+        let cert=Self::prior(&materials,&self.root_mass)?;
         let generation=self.generation.checked_add(1).ok_or("scene generation")?;
-        let fields=self.nodes.iter().map(|n|I::new(materials[n.surface].emission.endpoints()[0],
-            cap.endpoints()[1])).collect::<R<Vec<_>>>()?;
+        let old=self.surfaces[surface];
+        let mut incoming=zero();
+        for j in 0..materials.len(){if j!=surface{
+            incoming=incoming.add(self.root_mass[&(surface,j)].mul(self.nodes[self.roots[j]].field)?)?;
+        }}
+        let mut defect=vec![zero();materials.len()];
+        defect[surface]=emission.sub(old.emission)?.add(reflectance.sub(old.reflectance)?.mul(incoming)?)?;
+        let fields=self.transport_fields(&materials,&cert,&defect)?;
         for (n,f) in self.nodes.iter_mut().zip(fields){n.field=f;}
-        self.surfaces=materials;self.q=q;self.generation=generation;Ok(())
+        self.surfaces=materials;self.certificate=cert;self.generation=generation;Ok(())
     }
 
     /// Replace, remove, or append one explicit opaque blocker. Reopen
@@ -618,21 +681,27 @@ impl OrientedSceneResident {
         };
         let mut work=OrientedSceneRevisionWork::default();
         let mut regions=BTreeMap::new();let mut root_mass=self.root_mass.clone();
+        let mut defect=vec![zero();self.surfaces.len()];
         for (&(i,j),region) in &self.regions{
             let r=region.receiver.points(full_domain())?;
             let s=region.source.points(full_domain())?;
             let next=OrientedRegion::new(region.receiver,region.source,blockers.clone())?;
             if affected(r,s,&mut work)?{
                 let a=next.acquire(full_domain(),0,pair_cells)?;
+                // Difference of two integrals of the SAME old field;
+                // independent signed interval subtraction is conservative.
+                let x=self.nodes[self.roots[j]].field;
+                let d=a.mass.mul(x)?.sub(self.root_mass[&(i,j)].mul(x)?)?;
+                defect[i]=defect[i].add(self.surfaces[i].reflectance.mul(d)?)?;
                 root_mass.insert((i,j),a.mass);work.recertified_pairs+=1;
                 work.kernel_cells+=a.work.cells;work.blocker_tests+=a.work.blocker_tests;
             }else{work.retained_pairs+=1;}
             regions.insert((i,j),next);
         }
-        let (q,cap)=Self::prior(&self.surfaces,&root_mass)?;
+        let cert=Self::prior(&self.surfaces,&root_mass)?;
         let generation=self.generation.checked_add(1).ok_or("scene generation")?;
-        let fields=self.nodes.iter().map(|n|I::new(self.surfaces[n.surface].emission.endpoints()[0],
-            cap.endpoints()[1])).collect::<R<Vec<_>>>()?;
+        let fields=self.transport_fields(&self.surfaces,&cert,&defect)?;
+        work.transported_nodes=fields.len();
         // Stage the complete dirty set; do not change live state on a
         // failed geometry test or failed combined contraction check.
         let mut dirty=Vec::new();
@@ -653,7 +722,7 @@ impl OrientedSceneResident {
         }
         for (n,f) in self.nodes.iter_mut().zip(fields){n.field=f;}
         self.blockers=blockers;self.regions=regions;self.root_mass=root_mass;
-        self.q=q;self.generation=generation;Ok(work)
+        self.certificate=cert;self.generation=generation;Ok(work)
     }
 }
 #[cfg(test)]
