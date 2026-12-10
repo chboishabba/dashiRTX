@@ -40,7 +40,7 @@ fn main()->R<()>{
     let surface=DispersiveSurface::new(18,2000,800000,1e-6,9.81,0.000072,vec![
         SurfaceMode{k:[1,0],amplitude:0.00022,phase:0.0},
         SurfaceMode{k:[0,1],amplitude:0.00018,phase:0.4}])?;
-    let (mut d,setup)=PlaneDetector::new_selected(surface,0.,3,4,8,budget)?;
+    let (mut d,setup)=PlaneDetector::new_selected_precise(surface,0.,3,4,8,budget,64)?;
     println!("source setup={setup:?}");
     let mut c=Camera{origin:[19000,19000,0],focal:10,cx:13,cy:13,width:26,height:26};
     let mut lens=Lens{focus:20000,samples:vec![
