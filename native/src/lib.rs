@@ -9,6 +9,7 @@ pub mod optical_chart;
 pub mod operator_chart;
 pub mod wave_chart;
 pub mod angular_spectrum;
+pub mod caustic_chart;
 pub mod region_transfer;
 pub mod restir_lod;
 mod tile_index;
