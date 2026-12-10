@@ -153,6 +153,9 @@ impl HeightRayDelta{
         if edges.len()<2||edges.len()>1_000_001||edges.windows(2).any(|p|p[0]>=p[1]){
             return Err("height detector partition")
         }
+        Ok((self.affected_validated(edges),edges.len()-1))
+    }
+    fn affected_validated(&self,edges:&[i128])->Vec<usize>{
         let mut out=std::collections::BTreeSet::new();
         for &(a,b,w) in &self.changed{
             if w==0{continue}
@@ -163,7 +166,7 @@ impl HeightRayDelta{
                 for j in start..end{out.insert(j);}
             }
         }
-        Ok((out.into_iter().collect(),edges.len()-1))
+        out.into_iter().collect()
     }
     pub fn bin(&self,l:i128,h:i128,scale:u64)->R<([[u128;2];2],HeightRayWork)>{
         HeightRayChart::validate_bin(l,h,scale)?;
@@ -344,5 +347,87 @@ mod height_tests{
                 assert_eq!([before[0]-removed[0]+added[0],before[1]-removed[1]+added[1]],cold.mass(l,h,1024).unwrap().0);
             }
         }
+    }
+}
+
+
+/// Owner of a fixed, validated detector partition and the same source
+/// chart. Initial construction is a dense reference acquisition, not
+/// free. Edits acquire only bins intersecting old/new segment support.
+/// The output is a revision-bound sparse bin receipt; CIE/pixel/frame
+/// binding remains the existing presentation owner's responsibility.
+#[derive(Debug)]
+pub struct HeightDetector {
+    chart:HeightRayChart,edges:Vec<i128>,scale:u64,
+    masses:Vec<[u128;2]>,generation:u64,
+}
+#[derive(Debug,PartialEq,Eq)]
+pub struct HeightDetectorPatch{
+    pub parent:u64,pub generation:u64,
+    pub changes:Vec<(usize,[u128;2])>,
+    pub support_bins:usize,pub geometry:HeightRayWork,pub segment_evaluations:u64,
+}
+impl HeightDetector{
+    pub fn new(chart:HeightRayChart,edges:Vec<i128>,scale:u64,budget:u64)->R<(Self,u64)>{
+        if edges.len()<2||edges.len()>1_000_001{return Err("detector extent")}
+        let work=(edges.len()-1) as u64*chart.weights.len() as u64;
+        if work>budget{return Err("detector cold acquisition budget")}
+        let mut masses=Vec::with_capacity(edges.len()-1);
+        for p in edges.windows(2){masses.push(chart.mass(p[0],p[1],scale)?.0);}
+        Ok((Self{chart,edges,scale,masses,generation:0},work))
+    }
+    pub fn masses(&self)->&[[u128;2]]{&self.masses}
+    pub fn generation(&self)->u64{self.generation}
+    /// Stage the constant-size source edit first. If bin budget or
+    /// endpoint replacement fails, restore the old height before
+    /// returning; no detector receipt has been published. No scene clone.
+    pub fn edit(&mut self,j:usize,height:i64,budget:usize)->R<HeightDetectorPatch>{
+        let old_height=*self.chart.heights.get(j).ok_or("detector height index")?;
+        let parent=self.generation;
+        let generation=if old_height==height{parent}
+            else{parent.checked_add(1).ok_or("detector epoch")?};
+        let (delta,geometry)=self.chart.edit_height(j,height)?;
+        let stage=(||->R<HeightDetectorPatch>{
+            let dirty=delta.affected_validated(&self.edges);
+            if dirty.len()>budget{return Err("detector edit budget")}
+            let mut changes=Vec::new();let mut segment_evaluations=0;
+            for &i in &dirty{
+                let ([removed,added],w)=delta.bin(self.edges[i],self.edges[i+1],self.scale)?;
+                segment_evaluations+=w.segments;
+                let mut v=[0;2];
+                for k in 0..2{
+                    v[k]=self.masses[i][k].checked_sub(removed[k])
+                        .and_then(|x|x.checked_add(added[k])).ok_or("detector endpoint replacement")?;
+                }
+                if v[0]>v[1]{return Err("detector inverted interval")}
+                if v!=self.masses[i]{changes.push((i,v));}
+            }
+            Ok(HeightDetectorPatch{parent,generation,changes,support_bins:dirty.len(),geometry,segment_evaluations})
+        })();
+        match stage{
+            Ok(p)=>{for &(i,v) in &p.changes{self.masses[i]=v;}self.generation=generation;Ok(p)},
+            Err(e)=>{self.chart.edit_height(j,old_height).expect("valid original height");Err(e)}
+        }
+    }
+}
+#[cfg(test)]
+mod detector_tests{
+    use super::*;
+    #[test]fn weighted_resident_matches_cold_and_refusal_rolls_back(){
+        let h=vec![0,4,0,6,1];let w=vec![2,5,0,8];
+        let edges:Vec<i128>=(-20..=40).collect();
+        let c=HeightRayChart::new_weighted(h.clone(),4,2,w.clone()).unwrap();
+        let (mut d,_)=HeightDetector::new(c,edges.clone(),1024,10000).unwrap();
+        let before=d.masses().to_vec();
+        assert!(d.edit(1,8,0).is_err());
+        assert_eq!(d.generation(),0);assert_eq!(d.masses(),before.as_slice());
+        let patch=d.edit(1,8,60).unwrap();assert_eq!((patch.parent,patch.generation),(0,1));
+        let mut next=h;next[1]=8;
+        let c=HeightRayChart::new_weighted(next,4,2,w).unwrap();
+        let (cold,_)=HeightDetector::new(c,edges,1024,10000).unwrap();
+        assert_eq!(d.masses(),cold.masses());
+        let mut replay=before;
+        for (i,v) in patch.changes{replay[i]=v;}
+        assert_eq!(replay.as_slice(),cold.masses());
     }
 }
