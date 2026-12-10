@@ -287,6 +287,51 @@ impl CausticCamera{
     pub fn unique_demands(&self)->usize{self.flux.len()}
     pub fn is_smooth(&self)->bool{self.smooth}
     pub fn pending_pairs(&self)->usize{self.progressive.as_ref().map_or(0,|(_,p)|p.pending())}
+    /// Independent scalar comparator for qualification only. No shared
+    /// lattice or progressive path, no partial coverage comparison.
+    /// Compare the exact raw flux intervals AND the original colour
+    /// admission result on every pixel, not just common admitted codes.
+    pub fn audit_scalar(&self,d:&PlaneDetector,budget:usize)->R<CameraWork>{
+        if d.owner!=self.source||d.generation!=self.generation||self.smooth||
+            self.progressive.is_some()||!self.precision.is_empty(){
+            return Err("scalar audit requires canonical completed baseline")
+        }
+        let mut w=CameraWork{unique_demands:self.flux.len(),..CameraWork::default()};
+        let mut truth=BTreeMap::new();
+        for &k in self.layout.reverse.keys(){
+            let left=budget.checked_sub(w.query_steps()).ok_or("scalar audit budget")?;
+            let (v,q)=d.observe_rect(self.layout.rect(k),left)?;
+            w.region_visits+=q.region_nodes;w.clip_steps+=q.clip_steps;
+            w.root_guards+=q.root_guards;w.subdivision_nodes+=q.subdivision_nodes;
+            w.queried_demands+=1;
+            if self.flux.get(&k)!=Some(&v){return Err("scalar flux mismatch")}
+            truth.insert(k,v);
+        }
+        for i in 0..self.layout.rows.len(){
+            let v=shade(&self.layout,i,|k|truth[&k],&self.spectrum,self.dx,self.den)?;
+            let rgb=v.unwrap_or([255,0,255]);
+            if self.admission[i]!=v.is_some()||
+                self.frame.pixels[i].map(|p|p.rgb)!=Some(rgb){
+                return Err("scalar colour/admission mismatch")
+            }
+            w.colour_pixels+=1;
+        }
+        Ok(w)
+    }
+    /// Logical payload inventory; excludes container/allocator overhead,
+    /// tree spare capacity and temporary staging. Not process RSS.
+    /// Called only at explicit diagnostic checkpoints.
+    pub fn logical_inventory(&self)->CameraInventory{
+        CameraInventory{
+            pixels:self.frame.pixels.len(),
+            demands:self.flux.len(),
+            precision_demands:self.precision.len(),
+            pupil_links:self.layout.rows.iter().map(Vec::len).sum(),
+            reverse_links:self.layout.reverse.values().map(Vec::len).sum(),
+            pending_pairs:self.pending_pairs(),
+        }
+    }
+
     /// Counts are about incoming optical flux, not visibility of the
     /// receiver (which is guaranteed here) or calibrated human luminance.
     /// Positive lower bound certifies illuminated support; zero upper
@@ -589,6 +634,11 @@ impl CausticCamera{
 }
 /// Reuse the original trusted resident Frame receiver and carry the
 /// corresponding admission bit with the very same patch rectangles.
+#[derive(Clone,Debug,Default)]
+pub struct CameraInventory{
+    pub pixels:usize,pub demands:usize,pub precision_demands:usize,
+    pub pupil_links:usize,pub reverse_links:usize,pub pending_pairs:usize,
+}
 #[derive(Clone,Debug,Default)]
 pub struct IlluminationAdmission{
     pub positive:usize,pub positive_admitted:usize,pub uncertain:usize,pub uncertain_admitted:usize,
