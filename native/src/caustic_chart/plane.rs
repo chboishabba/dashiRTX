@@ -8,8 +8,46 @@ use std::collections::{BTreeMap,BTreeSet};
 type Point=[i128;2];
 type Triangle=[Point;3];
 mod clip;
+mod region;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum IntegrationMethod{CheckedClip,Dyadic}
+
+/// Conditional interpolation witness for an underlying C² periodic
+/// height graph. Caller must establish the bounds for the SAME nodal
+/// samples and physical time, including phase/rounding error. This
+/// does not certify the floating DispersiveSurface producer.
+#[derive(Clone,Copy,Debug)]
+pub struct SmoothError{dx:i64,depth:i64,map:i128,trans:u128}
+impl SmoothError{
+    /// Lengths in mesh integer units; hessian_q is an upper bound
+    /// on ||D²h|| in inverse length units times Q20. Slope_q bounds
+    /// the global smooth gradient norm times Q20, strictly below one.
+    pub fn conditional(dx:i64,depth:i64,height_bound:u64,hessian_q:u64,
+        nodal_error:u64,slope_q:u64)->R<Self>{
+        if !(1..=1_000_000).contains(&dx)||!(1..=1_000_000).contains(&depth)||
+            height_bound>=depth as u64||hessian_q>1_000_000_000||
+            nodal_error>1_000_000||u128::from(slope_q)>=SNELL_Q{
+            return Err("conditional smooth regime")
+        }
+        let d=i128::from(dx);let q=SNELL_Q as i128;let l=i128::from(hessian_q);
+        let eh=ceil_div(l*d*d,q)+i128::from(nodal_error);
+        let eg=2*d*l+ceil_div(3*i128::from(nodal_error)*q,d);
+        // Slope map p -> s(p) is nonexpansive for 0<eta<1:
+        // s radial tan(theta-asin(eta sin theta)), theta=atan |p|.
+        // The planar slope norm <= sqrt(1/2) and smooth slope <1.
+        let map=eh+ceil_div((i128::from(depth)+i128::from(height_bound))*eg,q);
+        // Conservative Fresnel power Lipschitz bound 12 on |p|<=1,
+        // derived from denominators >= cos(theta) >= 1/sqrt(2).
+        let trans=(12*eg).min(q) as u128;
+        Ok(Self{dx,depth,map,trans})
+    }
+    pub fn map_radius(self)->i128{self.map}
+    pub fn transmission_radius(self)->u128{self.trans}
+    fn expand(self,mut f:Facet)->Facet{
+        f.e+=self.map;
+        f.t=[f.t[0].saturating_sub(self.trans),(f.t[1]+self.trans).min(SNELL_Q)];f
+    }
+}
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Facet{p:Triangle,e:i128,t:[u128;2]}
@@ -93,6 +131,7 @@ pub struct PlaneWork{
     pub subdivision_nodes:usize,pub touched_bins:usize,
     pub facet_candidates:usize,pub retained_term_reads:usize,pub retained_terms:usize,
     pub root_guards:usize,pub clip_attempts:usize,pub clip_steps:usize,pub clip_fallbacks:usize,
+    pub region_nodes:usize,pub region_refreshes:usize,
 }
 #[derive(Clone,Debug)]
 pub struct PlanePatch{
@@ -108,6 +147,7 @@ pub struct PlaneDetector{
     x:Vec<i128>,y:Vec<i128>,a:i64,b:i64,depth:u8,masses:Vec<[u128;2]>,
     owner:u64,generation:u64,last:Option<PlanePatch>,
     terms:Vec<Vec<(usize,[u128;2])>>,term_count:usize,method:IntegrationMethod,
+    regions:region::Tree,
 }
 impl PlaneDetector{
     fn partition(e:&[i128])->bool{
@@ -169,9 +209,10 @@ impl PlaneDetector{
         let facets=(0..count).map(|id|Facet::new(n,id,dx,h,&heights,a,b)).collect::<R<Vec<_>>>()?;
         let owner=crate::NEXT_OWNER.fetch_update(std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,|v|v.checked_add(1)).map_err(|_|"plane owner")?;
+        let regions=region::Tree::new(n,&facets);
         let mut d=Self{surface,time,heights,facets,x,y,a,b,depth,masses:vec![],
-            owner,generation:0,last:None,terms:Vec::with_capacity(count),term_count:0,method};
-        let mut work=PlaneWork{mode_terms:terms,samples:n*n,facets:count,facet_candidates:count,..PlaneWork::default()};
+            owner,generation:0,last:None,terms:Vec::with_capacity(count),term_count:0,method,regions};
+        let mut work=PlaneWork{mode_terms:terms,samples:n*n,facets:count,facet_candidates:count,region_refreshes:d.regions.nodes.len(),..PlaneWork::default()};
         let mut masses=vec![[0u128;2];(d.x.len()-1)*(d.y.len()-1)];
         for &f in &d.facets{
             let mut row=Vec::new();
@@ -183,6 +224,51 @@ impl PlaneDetector{
             d.terms.push(row);
         }
         work.retained_terms=d.term_count;d.masses=masses;Ok((d,work))
+    }
+    /// Selected detector demand, not a dense bin rebuild. Region hulls
+    /// are complete source covers; wholly contained regions consume
+    /// their summed flux and excluded regions do not open children.
+    /// The existing constructor still initializes its dense bin partition.
+    pub fn observe_rect(&self,rect:[[i128;2];2],budget:usize)->R<([u128;2],PlaneWork)>{
+        self.pull(rect,None,budget)
+    }
+    /// Conditional smooth source query. Evidence must apply to every
+    /// facet and the same time/length units. No implicit promotion of
+    /// rounded modal samples to a certified smooth physical solution.
+    pub fn observe_smooth_rect(&self,rect:[[i128;2];2],error:SmoothError,budget:usize)
+        ->R<([u128;2],PlaneWork)>{
+        let (_,dx,depth)=self.surface.extent();
+        if error.dx!=dx||error.depth!=depth{return Err("smooth chart mismatch")}
+        self.pull(rect,Some(error),budget)
+    }
+    fn pull(&self,rect:[[i128;2];2],error:Option<SmoothError>,budget:usize)
+        ->R<([u128;2],PlaneWork)>{
+        if rect.iter().any(|r|!Self::partition(r)){return Err("plane pull rectangle")}
+        let scale=1u128<<(2*self.depth);
+        let mut work=PlaneWork::default();let mut out=[0;2];
+        let mut stack=vec![self.regions.root];
+        while let Some(id)=stack.pop(){
+            work.region_nodes+=1;
+            if work.region_nodes+work.root_guards+work.clip_steps+work.subdivision_nodes>budget{
+                return Err("plane pull budget")
+            }
+            let node=&self.regions.nodes[id];
+            let sum=if let Some(e)=error{node.sum.expanded(e.map,e.trans)}else{node.sum};
+            if sum.outside(rect){continue}
+            if sum.inside(rect){
+                for k in 0..2{out[k]+=scale*sum.t[k];}continue
+            }
+            if let Some(i)=node.cell{
+                for j in [2*i,2*i+1]{
+                    work.facets+=1;
+                    let f=if let Some(e)=error{e.expand(self.facets[j])}else{self.facets[j]};
+                    let left=budget-work.region_nodes;
+                    let v=self.integrate(f,rect,&mut work,left)?;
+                    for k in 0..2{out[k]+=v[k];}
+                }
+            }else{stack.extend(node.children.iter().copied());}
+        }
+        Ok((out,work))
     }
     pub fn advance(&mut self,time:f64,budget:usize)->R<PlanePatch>{
         if time<self.time{return Err("plane time order")}
@@ -235,7 +321,10 @@ impl PlaneDetector{
             if v[0]>v[1]{return Err("plane enclosure")}
             if v!=self.masses[i]{changes.push((i,v));}
         }
+        let (regions,visits)=self.regions.affected(edits.iter().map(|v|v.0),budget)?;
+        work.region_nodes=visits;work.region_refreshes=regions.len();
         for (i,f,row) in edits{self.facets[i]=f;self.terms[i]=row;}
+        self.regions.refresh(regions,&self.facets);
         self.term_count=term_count;work.retained_terms=term_count;
         for &(i,v) in &changes{self.masses[i]=v;}
         let patch=PlanePatch{owner:self.owner,parent:self.generation,generation:next,changes,work};
@@ -295,5 +384,29 @@ mod clip_comparison_tests{
         let (a,_)=PlaneDetector::new(s.clone(),0.,e.clone(),e.clone(),3,4,5,10_000_000).unwrap();
         let (b,_)=PlaneDetector::new_with_method(s,0.,e.clone(),e,3,4,5,10_000_000,IntegrationMethod::Dyadic).unwrap();
         for (x,y) in a.masses().iter().zip(b.masses()){assert!(y[0]<=x[0]&&x[1]<=y[1]);}
+    }
+}
+
+#[cfg(test)]
+mod region_pull_tests{
+    use super::*;
+    use crate::coarse_flow::SurfaceMode;
+    #[test]fn region_query_and_revision(){
+        let s=DispersiveSurface::new(9,2000,800000,1e-6,9.81,0.000072,
+            vec![SurfaceMode{k:[1,0],amplitude:0.0001,phase:0.0}]).unwrap();
+        let e:Vec<i128>=(-8..=18).map(|i|i*2000).collect();
+        let (mut d,_)=PlaneDetector::new(s,0.,e.clone(),e.clone(),3,4,5,10_000_000).unwrap();
+        for t in [0.,0.01]{
+            d.advance(t,10_000_000).unwrap();
+            let rect=[[e[5],e[6]],[e[6],e[7]]];
+            let (v,_)=d.observe_rect(rect,100000).unwrap();
+            assert_eq!(v,d.masses()[6*(e.len()-1)+5]);
+            let (_,w)=d.observe_rect([[-100000,100000],[-100000,100000]],10).unwrap();
+            assert_eq!(w.region_nodes,1);assert_eq!(w.facets,0);
+            assert!(d.observe_rect(rect,0).is_err());
+            let err=SmoothError::conditional(2000,800000,400,2,1,100000).unwrap();
+            let (u,_)=d.observe_smooth_rect(rect,err,100000).unwrap();
+            assert!(u[0]<=v[0]&&v[1]<=u[1]);
+        }
     }
 }
