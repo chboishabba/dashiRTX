@@ -192,6 +192,13 @@ fn blocker_patch(b:Surface)->R<OrientedPatch>{
     u[a]=b.bounds.hi[a]-b.bounds.lo[a];v[c]=b.bounds.hi[c]-b.bounds.lo[c];
     OrientedPatch::new(b.bounds.lo,u,v)
 }
+/// A conservative negative certificate for an entire camera ray
+/// bundle. Both old and new blocker misses suffice to retain a
+/// nearest-hit receipt when no other geometry changed.
+pub fn blocker_misses_ray(blocker:Surface,origin:Vector,ray:Vector)->R<bool>{
+    if !valid_blocker(blocker){return Err("camera blocker chart")}
+    Ok(matches!(ray_candidate(origin,ray,&blocker_patch(blocker)?)?,RayCandidate::Miss))
+}
 fn nearest_hit(surfaces:&[OrientedSurface],blockers:&[Surface],
     exclude:Option<usize>,origin:Vector,ray:Vector,tests:&mut usize)->R<FirstHit>{
     let mut hits=Vec::new();
@@ -233,7 +240,7 @@ struct AngularCut{cells:Vec<AngularCell>}
 pub struct AngularReceipt{pub acquired:usize,pub active_cells:usize,
     pub unresolved_mass:I,pub incoming:I,pub field:I,
     pub hit_tests:usize,pub term_evaluations:usize,pub priority_entries:usize,
-    pub domain_nodes:usize,pub copied_cells:usize,pub cut_inventory_scans:usize,pub field_writes:usize}
+    pub domain_nodes:usize,pub copied_cells:usize,pub cut_inventory_scans:usize,pub field_writes:usize,pub reverse_notifications:usize}
 fn angular_cell(surfaces:&[OrientedSurface],blockers:&[Surface],receiver:usize,
     origin:Vector,face:usize,uv:Domain,tests:&mut usize)->R<AngularCell>{
     let [a,b]=uv;
@@ -1058,9 +1065,9 @@ impl OrientedSceneResident {
             field=meet(field,material.emission.add(material.reflectance.mul(incoming)?)?)?;
         }
         let active_cells=cut.cells.len();
-        let (field_writes,_)=self.publish_field(id,field)?;self.angular.insert(id,cut);
+        let (field_writes,reverse_notifications)=self.publish_field(id,field)?;self.angular.insert(id,cut);
         Ok(AngularReceipt{acquired,active_cells,unresolved_mass:unknown,incoming,field,
-            hit_tests,term_evaluations,priority_entries,domain_nodes,copied_cells,cut_inventory_scans,field_writes})
+            hit_tests,term_evaluations,priority_entries,domain_nodes,copied_cells,cut_inventory_scans,field_writes,reverse_notifications})
     }
 
     /// Observe a normalized exact chart point. Boundary points take
@@ -1191,6 +1198,25 @@ impl OrientedSceneResident {
 #[cfg(test)]
 mod scene_tests{
     use super::*;
+    #[test]fn reverse_source_links_and_stable_row_replay(){
+        let a=OrientedPatch::new([0,0,0],[4,0,0],[0,4,0]).unwrap();
+        let b=OrientedPatch::new([0,4,10],[4,0,0],[0,-4,0]).unwrap();
+        let surfaces=[a,b].into_iter().map(|patch|OrientedSurface{
+            patch,emission:one(),reflectance:I::ratio(1,2).unwrap()}).collect();
+        let mut scene=OrientedSceneResident::new(surfaces,vec![],3,64,128).unwrap();
+        scene.tighten(0,1,0).unwrap();
+        assert_eq!(scene.reverse_inventory(),[1,1,0]);
+        let (_,w)=scene.tighten(0,0,0).unwrap();
+        assert_eq!(w.stable_row_hits,1);assert_eq!(w.copied_terms,0);
+        let children=scene.refine(1).unwrap();
+        assert!(scene.pending.contains(&0));
+        let (_,w)=scene.tighten(0,2,0).unwrap();
+        assert_eq!(w.reverse_links_removed,1);assert_eq!(w.reverse_links_added,2);
+        assert_eq!(scene.reverse_inventory(),[2,2,0]);
+        for j in children{assert!(scene.subscribers[&j].contains(&0));}
+        scene.refine(0).unwrap();
+        assert_eq!(scene.reverse_inventory(),[0,0,0]);
+    }
     #[test]fn first_hit_backface_occludes_far_emitter_and_angular_cut_retains(){
         let receiver=OrientedPatch::new([0,0,0],[2,0,0],[0,2,0]).unwrap();
         let near=OrientedPatch::new([-2,-2,2],[8,0,0],[0,8,0]).unwrap();
