@@ -3214,3 +3214,143 @@ more clipping precision with reduced underlying physical error.
 D6a/b original NS369 finite dynamics and nonlinear pressure/
 adaptive particle-grid closure remain. D4 native Vulkan matched
 quality/time/memory. Preserve previous eight-paper attribution.
+
+
+## D2/D3/D6c camera-conditioned caustics and actual resident Frame weld
+
+Native d99917b5 extends PlanePatch with complete producer-owned
+old/new changed-facet support, even for source-only acquisition.
+plane/camera.rs 8829def1/d252356c/f795e9fc/45602f44 joins the
+original Camera, Frame, ResidentView and operator_chart CIE
+owners to PlaneDetector; no second primary renderer. Restricted
+unobstructed Lambertian plane, fixed +z camera axis, uniform
+pixel response, finite weighted pupil (<=32 samples); all receiver
+footprints lie in the admitted plane. Classical ideal thin-lens
+x=o+Zu+a(1-Z/F), Z receiver distance, F focus distance, a pupil
+offset, u pinhole slope. Pixel footprint pitch Z/focal, integral
+even pitch and integral pupil shifts required, refuse other grids.
+At Z=F pupil demands coincide; defocus shifts exact rectangles.
+Source measure one per equal-area triangle, relative irradiance
+normalized by source triangle area d²/2, receiver area pitch²
+and total pupil weight. ReceiverSpectrum compiles the original
+bundled CIE point samples to XYZ once; positive achromatic
+irradiance scales this factor outward before original signed
+display admission. Caller-normalized spectrum/exposure includes
+Lambertian albedo/pi and ideal throughput; not measured spectral
+radiometry, wavelength-specific refraction or white adaptation.
+Unknown colour has an explicit admission bit; magenta diagnostic
+is never admitted physical colour.
+
+Retain unique rectangle keys, weighted pixel rows and inverse
+dependencies. Source revision uses old AND new support, grouping
+translated pixel lattices by residue mod pitch, union rectangles
+with y sweep / active x interval merge before enumerating demands.
+Count raw candidate links, emitted unique links, event/active
+interval visits, reverse dependencies, region/clip/fallback work
+and changed colour pixels/writes separately. For P pixels, A
+distinct pupil shifts, layout and inverse graph O(P A) links,
+U<=P A cached demands, O(k A) raw support ranges for k changed
+facets. Sweep worst-case quadratic active visits in range count;
+ordered-map overhead and actual emitted keys charged. No
+universal sublinear bound. Focus and camera moves rebuild dense
+layout and stage all colour codes; reuse exact footprint keys
+only at same pitch and source epoch. recamera calls original
+Frame::update; original shift_overlap generalized to Copy
+(0415df7b) also transports the admission sideband. Count primary
+copies and changed optical writes separately. Nonshift camera
+moves use full primary update. sync stages consumer replacement
+before publish; producer already committed, refusal leaves
+consumer at predecessor and retry possible if source hasn't
+skipped; otherwise checkpoint. Same-time source patch and
+unchanged lens/camera can emit zero optical acquisitions/writes.
+No hidden dense equality check on hot path. World evolution
+still dense O(n² M+n²) when time changes.
+
+SmoothReview (45602f44) uses same-owner/revision conditional
+SmoothError on selected footprints, counts planar/smooth
+unresolved and newly blocked codes, returns changed-footprint
+reopening demands. Preserves planar cache; explicitly restore
+planar before sparse sync, camera or lens edits; no stale smooth
+evidence reused. All selected demands queried in this mode;
+not automatic physical mesh refinement or authenticated local
+curvature/phase evidence.
+
+6ddc746c adds immutable projection subunit scale 1..1024 to
+new_selected_precise. Keep world rectangles public, scale
+internally, round projected endpoints outward on finer grid,
+scale smooth error and convert old/new support outward back
+to world units. Same source measure, denominator and physical
+mesh; projection precision is not smooth physical accuracy.
+Independent plane_water_reference.py optional scale 3976107b,
+default 2611-count prior fixture rerun unchanged.
+
+Independent camera reference dae7f134 (blob
+31f8fd4ffad707395cb08bf9c247983f765d1ad7), 8582 assertions:
+rational lens and shared weighting, old/new support, residue
+union, exact flux warm/cold and spectral factor controls.
+8x8 focus fixture 64 ->96 unique demands, 64 reused,32 new,
+320 pupil links after defocus. Six deliberately visible
+synthetic local edits:54 queries vs576 cold; 360 raw ranges,
+1440 overlapping candidate links vs54 emitted, 756 sweep
+visits,106 changed flux pixels (NOT native frame writes).
+Separate global transition 47/96 queries,162 changed facets,
+1620 ranges,284 raw links,216 sweep visits,47 emitted,56 changed
+flux pixels. Static 0/96. Synthetic edits are not fluid
+evolution performance; no speedup claim from these counts.
+
+Visual generator 34030d35 blob c9d1c450d9e538656e7291cf983945770a919401:
+2053 exact principal-shift row identities,18000 high-precision
+endpoint and world-support checks (55-digit comparison with
+tolerance, not machine/real proof). Combined primary counted
+checks 28635, plus previous 2611 regression. Viewed SVG
+0f50180d blob 3536082987fa48e91c52eb09ee4ba68046cd3918 verified
+identical to local generated file, pixel-accurate preview and
+separate admission status. 26x26 pixels, 18x18 surface,
+illustrative 550/610nm CIE weights and finite pupil.
+Projection scale 1,16,64,256,1024 focused single-code reference
+400,647,660,668,668 of676. At scale64 sum irradiance enclosure
+width 0.03759 vs1.29143 at scale1 (~34.35x tighter), clip/guard
+98330 vs98933 steps, no arithmetic fallback in fixture; excludes
+region visits and timing. Scale64 focus/defocus 660/676,
+moving 669/676. 676 ->884 unique focus/defocus footprints,
+676 reused and208 new; region work still charged. Peak lower
+irradiance 10.94x focused,4.60x defocused,8.69x moving.
+High-precision numerical sRGB comparison only; not native exact
+display admission and includes dark background. Do not infer
+D2 accepted or illuminated-subset >=90% from these counts.
+Projection arithmetic refined, physical geometry unchanged.
+
+Native example ae3c0d51/8f636b6b uses precise64, actual Frame/CIE
+and resident replay, focus/shift/moving/static, cold comparison
+and separate admission PPM, work/time reporting when executed.
+Native tests source-written: wrong-owner/epoch, refusal,
+principal shift, smooth review restore, precision, warm/cold.
+Agda 663d34a2 original GeometricalOpticsRefractionLensPrismExact
+.CameraFootprintAlgebra: rational thin-lens numerator, focus
+collapse, shared footprint, principal shift, spectral factor,
+weighted revision. No new postulates; not kernel checked.
+Attribution: Pharr, Jakob and Humphreys, Physically Based
+Rendering 4th ed., projective camera models / thin lens,
+https://www.pbr-book.org/4ed/Cameras_and_Film/Projective_Camera_Models ;
+CIE 018:2019 Table 6, DOI https://doi.org/10.25039/CIE.DS.xvudnb9b
+(original bundled table licensing retained). Classical thin-lens,
+range union and positive spectral linearity are prior art, no
+copied donor code. Previous eight-paper attribution unchanged.
+
+Next delivery: D0/D1 actual native room and new restricted
+camera demo remain unexecuted; D2 admission must report illuminated
+support separately and at matched physical fidelity, not just
+display-code agreement over background. D3 restricted camera
+delta path implemented in source; general occluder/visibility,
+arbitrary camera/lens grids, continuous pupil, wavelength-specific
+paths and measured radiometry outstanding. Authenticate local
+phase/height/curvature evidence from Bishop/CORE, adapt physical
+mesh with same-source area/flux and correct reverse incidence.
+Selected-frame admission-driven refinement and shared region
+demand across neighbouring footprints remain open. D6a/b actual
+NS369 nonlinear dynamics, pressure and adaptive conservative
+closure; D5 prior physical paper methods/wave regime remain.
+D4 RX580 Vulkan matched fidelity/time/memory including discovery
+and physical work. No native/Agda/Lean compilers here, no CI,
+GPU, SLR or master changes, no subagents available. Standards
+remain design requirements, not audited compliance.
