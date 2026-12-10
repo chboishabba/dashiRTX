@@ -187,6 +187,7 @@ impl PlaneDetector{
     }
     fn visit(&self,f:Facet,work:&mut PlaneWork,budget:usize,
         mut consume:impl FnMut(usize,[u128;2])->R<()>)->R<()>{
+        if self.x.is_empty(){return Ok(())}
         let (x0,x1)=f.support(&self.x,0);let(y0,y1)=f.support(&self.y,1);
         for y in y0..y1{for x in x0..x1{
             work.incidences+=1;
@@ -201,8 +202,20 @@ impl PlaneDetector{
     }
     pub fn new_with_method(surface:DispersiveSurface,time:f64,x:Vec<i128>,y:Vec<i128>,
         a:i64,b:i64,depth:u8,budget:usize,method:IntegrationMethod)->R<(Self,PlaneWork)>{
-        if !Self::partition(&x)||!Self::partition(&y)||depth>10||
+        if !Self::partition(&x)||!Self::partition(&y)||
             (x.len()-1)*(y.len()-1)>1_000_000{return Err("plane detector extent")}
+        Self::build(surface,time,x,y,a,b,depth,budget,method)
+    }
+    /// Construct the retained world/source hierarchy without acquiring
+    /// any dense detector bins. Selected observations use observe_rect.
+    /// Physical mode sampling and facet construction remain dense.
+    pub fn new_selected(surface:DispersiveSurface,time:f64,a:i64,b:i64,depth:u8,budget:usize)
+        ->R<(Self,PlaneWork)>{
+        Self::build(surface,time,vec![],vec![],a,b,depth,budget,IntegrationMethod::CheckedClip)
+    }
+    fn build(surface:DispersiveSurface,time:f64,x:Vec<i128>,y:Vec<i128>,
+        a:i64,b:i64,depth:u8,budget:usize,method:IntegrationMethod)->R<(Self,PlaneWork)>{
+        if depth>10{return Err("plane integration precision")}
         let(n,dx,h)=surface.extent();let count=2*n*n;
         if count>budget{return Err("plane facet budget")}
         let (heights,terms)=surface.sample(time)?;
@@ -213,7 +226,7 @@ impl PlaneDetector{
         let mut d=Self{surface,time,heights,facets,x,y,a,b,depth,masses:vec![],
             owner,generation:0,last:None,terms:Vec::with_capacity(count),term_count:0,method,regions};
         let mut work=PlaneWork{mode_terms:terms,samples:n*n,facets:count,facet_candidates:count,region_refreshes:d.regions.nodes.len(),..PlaneWork::default()};
-        let mut masses=vec![[0u128;2];(d.x.len()-1)*(d.y.len()-1)];
+        let mut masses=vec![[0u128;2];d.x.len().saturating_sub(1)*d.y.len().saturating_sub(1)];
         for &f in &d.facets{
             let mut row=Vec::new();
             d.visit(f,&mut work,budget,|i,v|{
@@ -228,7 +241,7 @@ impl PlaneDetector{
     /// Selected detector demand, not a dense bin rebuild. Region hulls
     /// are complete source covers; wholly contained regions consume
     /// their summed flux and excluded regions do not open children.
-    /// The existing constructor still initializes its dense bin partition.
+    /// new_selected avoids dense bin construction; new retains bin rows.
     pub fn observe_rect(&self,rect:[[i128;2];2],budget:usize)->R<([u128;2],PlaneWork)>{
         self.pull(rect,None,budget)
     }
@@ -395,12 +408,16 @@ mod region_pull_tests{
         let s=DispersiveSurface::new(9,2000,800000,1e-6,9.81,0.000072,
             vec![SurfaceMode{k:[1,0],amplitude:0.0001,phase:0.0}]).unwrap();
         let e:Vec<i128>=(-8..=18).map(|i|i*2000).collect();
+        let (mut selected,setup)=PlaneDetector::new_selected(s.clone(),0.,3,4,10000).unwrap();
+        assert!(selected.masses().is_empty());assert_eq!(setup.incidences,0);assert_eq!(setup.clip_steps,0);
         let (mut d,_)=PlaneDetector::new(s,0.,e.clone(),e.clone(),3,4,5,10_000_000).unwrap();
         for t in [0.,0.01]{
+            let p=selected.advance(t,10_000_000).unwrap();assert_eq!(p.work.incidences,0);
             d.advance(t,10_000_000).unwrap();
             let rect=[[e[5],e[6]],[e[6],e[7]]];
             let (v,_)=d.observe_rect(rect,100000).unwrap();
             assert_eq!(v,d.masses()[6*(e.len()-1)+5]);
+            assert_eq!(v,selected.observe_rect(rect,100000).unwrap().0);
             let (_,w)=d.observe_rect([[-100000,100000],[-100000,100000]],10).unwrap();
             assert_eq!(w.region_nodes,1);assert_eq!(w.facets,0);
             assert!(d.observe_rect(rect,0).is_err());
