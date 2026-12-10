@@ -267,3 +267,18 @@ is magenta, not an admitted physical colour.
 [viewed reference](tests/plane_camera.svg) are committed.
 Projection scale64 improves numerical reference admission;
 not certified smooth fluid or native qualification.
+
+
+### Progressive caustic camera and selective precision
+
+See [controlling roadmap](../RTX_P0_ROADMAP.md), D2/D3/D6c
+shared source/demand cut. The existing caustic_camera_demo now
+writes progressive and precision stages, checks completed
+shared/lattice equality and restores baseline before focus,
+camera and physical edits. Reports positive/uncertain/dark
+support separately with admitted counts and acquisition costs.
+Native example unexecuted here. [Batch reference](tests/plane_batch_reference.py),
+[lattice and precision reference](tests/plane_lattice_reference.py)
+and [inspected progressive visual](tests/plane_batch.svg) are
+locally executed/inspected and hash-verified. No native/continuum
+acceptance or timing claim.
