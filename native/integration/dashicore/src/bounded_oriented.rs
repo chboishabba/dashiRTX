@@ -484,19 +484,38 @@ struct SceneTerm {mass:I, hull:I, contribution:I, dirty:bool}
 struct SceneCut {terms:BTreeMap<usize,SceneTerm>, total:I,best:I,generation:u64}
 #[derive(Clone,Copy,Debug,Default)]
 pub struct OrientedSceneWork {pub acquired:usize,pub refreshed:usize,
-    pub opened:usize,pub blocker_tests:usize,pub dependency_rows:usize}
+    pub opened:usize,pub blocker_tests:usize,pub dependency_rows:usize,
+    pub kernel_cells:usize,pub root_mass_hits:usize,pub copied_terms:usize,
+    pub dirty_scan_terms:usize,pub refresh_scan_terms:usize,pub priority_scan_terms:usize,
+    pub sweep_nodes:usize,pub cut_inventory_scans:usize}
+impl OrientedSceneWork{
+    fn accumulate(&mut self,b:Self){
+        self.acquired+=b.acquired;self.refreshed+=b.refreshed;self.opened+=b.opened;
+        self.blocker_tests+=b.blocker_tests;self.dependency_rows+=b.dependency_rows;
+        self.kernel_cells+=b.kernel_cells;self.root_mass_hits+=b.root_mass_hits;
+        self.copied_terms+=b.copied_terms;self.dirty_scan_terms+=b.dirty_scan_terms;
+        self.refresh_scan_terms+=b.refresh_scan_terms;self.priority_scan_terms+=b.priority_scan_terms;
+        self.sweep_nodes+=b.sweep_nodes;self.cut_inventory_scans+=b.cut_inventory_scans;
+    }
+}
 #[derive(Clone,Copy,Debug,Default)]
 pub struct OrientedSceneRevisionWork{pub recertified_pairs:usize,pub retained_pairs:usize,
     pub dirty_terms:usize,pub kernel_cells:usize,pub blocker_tests:usize,
-    pub transported_nodes:usize}
+    pub transported_nodes:usize,pub pair_scan:usize,pub term_scan:usize,
+    pub angular_cells_discarded:usize,pub copied_occluders:usize,pub certificate_entries:usize}
 /// Checked positive diagonal scaling of the complete root comparison.
 #[derive(Clone,Debug)]
-struct SceneCertificate{q:I,weights:Vec<I>,row_upper:Vec<I>,caps:Vec<I>,matrix:Vec<Vec<I>>}
+struct SceneCertificate{q:I,weights:Vec<I>,row_upper:Vec<I>,caps:Vec<I>,matrix:Vec<Vec<I>>,
+    entries:usize}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct OrientedSceneBuildWork{pub pairs:usize,pub kernel_cells:usize,pub blocker_tests:usize,
+    pub copied_occluders:usize,pub certificate_entries:usize}
 pub struct OrientedSceneResident {
     blockers:Vec<Surface>, first_hit:bool, surfaces:Vec<OrientedSurface>, regions:BTreeMap<(usize,usize),OrientedRegion>,
     root_mass:BTreeMap<(usize,usize),I>, nodes:Vec<FieldNode>,
     roots:Vec<usize>, cuts:BTreeMap<usize,SceneCut>, angular:BTreeMap<usize,AngularCut>, certificate:SceneCertificate,
     generation:u64, node_limit:usize, term_limit:usize, sweep_cursor:usize,
+    build_work:OrientedSceneBuildWork,
 }
 fn field_hull(a:I,b:I)->R<I>{
     let [l,h]=a.endpoints();let [m,n]=b.endpoints();I::new(l.min(m),h.max(n))
@@ -523,16 +542,17 @@ impl OrientedSceneResident {
                 a[i][j]=I::exact(m.mul(s.reflectance)?.endpoints()[1]);
             }}
         }
-        let mut weights=vec![one();n];
+        let mut weights=vec![one();n];let mut entries=n*n;
         for step in 0..=64{
             let mut q=0;let mut rows=Vec::with_capacity(n);let mut e=0;
+            entries+=n*n;
+            let largest=weights.iter().map(|w|w.endpoints()[1]).max().unwrap_or(SCALE);
             for i in 0..n{
                 let mut row=zero();
                 for j in 0..n{row=row.add(a[i][j].mul(weights[j])?)?;}
                 // Only the closed opaque first-hit model has exclusive
                 // angular support. Its weighted mass is <= max(w_j).
                 let upper=if first_hit{
-                    let largest=weights.iter().map(|w|w.endpoints()[1]).max().unwrap_or(SCALE);
                     let joint=surfaces[i].reflectance.mul(I::exact(largest))?.endpoints()[1];
                     I::exact(row.endpoints()[1].min(joint))
                 }else{I::exact(row.endpoints()[1])};
@@ -545,7 +565,7 @@ impl OrientedSceneResident {
                 let r=I::exact(e).quotient(I::exact(SCALE-q))?;
                 let caps=weights.iter().map(|&w|Ok(I::exact(w.mul(r)?.endpoints()[1])))
                     .collect::<R<Vec<_>>>()?;
-                return Ok(SceneCertificate{q:I::new(0,q)?,weights,row_upper:rows,caps,matrix:a})
+                return Ok(SceneCertificate{q:I::new(0,q)?,weights,row_upper:rows,caps,matrix:a,entries})
             }
             if step==64{break}
             // Truncated positive Neumann candidate: w <- 1+A w.
@@ -604,22 +624,28 @@ impl OrientedSceneResident {
         // geometry; do not discover an unsupported chart at render time.
         if first_hit{for &b in &blockers{blocker_patch(b)?;}}
         let mut regions=BTreeMap::new();let mut root_mass=BTreeMap::new();
+        let mut build_work=OrientedSceneBuildWork::default();
         for i in 0..surfaces.len(){for j in 0..surfaces.len(){if i!=j{
             let mut r=OrientedRegion::new(surfaces[i].patch,surfaces[j].patch,blockers.clone())?;
             if first_hit{r=r.with_occluders(surfaces.iter().enumerate()
                 .filter(|(k,_)|*k!=i&&*k!=j).map(|(_,s)|s.patch).collect());}
             let a=r.acquire(full_domain(),0,pair_cells)?;
+            build_work.pairs+=1;build_work.kernel_cells+=a.work.cells;
+            build_work.blocker_tests+=a.work.blocker_tests;
+            build_work.copied_occluders+=r.blockers.len()+r.occluders.len();
             root_mass.insert((i,j),a.mass);regions.insert((i,j),r);
         }}}
         let certificate=Self::prior(&surfaces,&root_mass,first_hit)?;
+        build_work.certificate_entries=certificate.entries;
         let nodes=surfaces.iter().enumerate().map(|(surface,s)|Ok(FieldNode{
             surface,domain:full_domain(),parent:None,children:None,
             field:I::new(s.emission.endpoints()[0],certificate.caps[surface].endpoints()[1])?
         })).collect::<R<Vec<_>>>()?;
         let roots=(0..surfaces.len()).collect();
         Ok(Self{blockers,first_hit,surfaces,regions,root_mass,nodes,roots,cuts:BTreeMap::new(),angular:BTreeMap::new(),
-            certificate,generation:0,node_limit,term_limit,sweep_cursor:0})
+            certificate,generation:0,node_limit,term_limit,sweep_cursor:0,build_work})
     }
+    pub fn build_work(&self)->OrientedSceneBuildWork{self.build_work}
     pub fn roots(&self)->&[usize]{&self.roots}
     pub fn generation(&self)->u64{self.generation}
     pub fn contraction(&self)->I{self.certificate.q}
@@ -636,11 +662,12 @@ impl OrientedSceneResident {
         let key=(r.surface,s.surface);
         let region=self.regions.get(&key).ok_or("scene missing pair")?;
         let mass=if r.parent.is_none()&&s.parent.is_none(){
+            w.root_mass_hits+=1;
             *self.root_mass.get(&key).ok_or("scene missing root mass")?
         }else{
             let mut work=OrientedWork::default();
             let m=region.cell(region.receiver.points(r.domain)?,s.domain,&mut work)?;
-            w.blocker_tests+=work.blocker_tests;m
+            w.blocker_tests+=work.blocker_tests;w.kernel_cells+=work.cells;m
         };
         w.acquired+=1;
         Ok(SceneTerm{mass,hull:s.field,contribution:mass.mul(s.field)?,dirty:false})
@@ -677,8 +704,9 @@ impl OrientedSceneResident {
         let r=*self.nodes.get(id).ok_or("scene node")?;
         if r.children.is_some()||tolerance<0||budget>8191{return Err("scene receiver or budget")}
         let mut w=OrientedSceneWork::default();
+        w.cut_inventory_scans+=self.cuts.len();
         let other=self.retained_terms()-self.cuts.get(&id).map_or(0,|c|c.terms.len());
-        let mut cut=if let Some(c)=self.cuts.get(&id){c.clone()}else{
+        let mut cut=if let Some(c)=self.cuts.get(&id){w.copied_terms+=c.terms.len();c.clone()}else{
             let needed=self.roots.len()-1;
             if budget<needed||other+needed>self.term_limit{return Err("scene complete roots budget")}
             let mut terms=BTreeMap::new();let mut total=zero();
@@ -690,8 +718,10 @@ impl OrientedSceneResident {
         // Dirty geometry must be refreshed as a complete cut before
         // its total is usable. Insufficient budget retains the current
         // generation's certified field prior and leaves the cut pending.
+        w.dirty_scan_terms+=cut.terms.len();
         let dirty=cut.terms.values().filter(|t|t.dirty).count();
         if w.acquired+dirty>budget{return Ok((r.field,w))}
+        w.refresh_scan_terms+=cut.terms.len();
         for (&j,t) in cut.terms.iter_mut(){
             if t.dirty{
                 let next=self.term(id,j,&mut w)?;
@@ -710,6 +740,7 @@ impl OrientedSceneResident {
         let material=self.surfaces[r.surface];
         let mut bound=meet(r.field,material.emission.add(material.reflectance.mul(cut.best)?)?)?;
         while width(bound)>tolerance&&w.acquired+2<=budget&&other+cut.terms.len()<self.term_limit{
+            w.priority_scan_terms+=cut.terms.len();
             let choice=cut.terms.iter().filter(|(j,_)|self.nodes[**j].children.is_some())
                 .max_by_key(|(_,t)|width(t.contribution)).map(|(&j,t)|(j,*t));
             let Some((j,t))=choice else{break};
@@ -733,16 +764,18 @@ impl OrientedSceneResident {
         let mut total=OrientedSceneWork::default();let mut rows=0;
         let n=self.nodes.len();let mut visited=0;
         while rows<max_rows&&visited<n{
-            let id=self.sweep_cursor%n;self.sweep_cursor=(id+1)%n;visited+=1;
+            let id=self.sweep_cursor%n;self.sweep_cursor=(id+1)%n;visited+=1;total.sweep_nodes+=1;
             if self.nodes[id].children.is_some(){continue}
             // Cold rows need the complete root cut; never omit a root
             // merely because the per-row or total term cap is exhausted.
             let need=self.roots.len()-1;
-            if !self.cuts.contains_key(&id)&&(per_row<need||self.retained_terms()+need>self.term_limit){continue}
+            if !self.cuts.contains_key(&id){
+                if per_row<need{continue}
+                total.cut_inventory_scans+=self.cuts.len();
+                if self.retained_terms()+need>self.term_limit{continue}
+            }
             let (_,w)=self.tighten(id,per_row,tolerance)?;
-            total.acquired+=w.acquired;total.refreshed+=w.refreshed;
-            total.opened+=w.opened;total.blocker_tests+=w.blocker_tests;
-            total.dependency_rows+=w.dependency_rows;rows+=1;
+            total.accumulate(w);rows+=1;
         }
         Ok((rows,total))
     }
@@ -821,11 +854,9 @@ impl OrientedSceneResident {
                 let left=budget-w.acquired;
                 if self.row_budget_ready(j,left){
                     let (_,dep)=self.tighten(j,left,tolerance)?;
-                    w.acquired+=dep.acquired;w.refreshed+=dep.refreshed;
-                    w.opened+=dep.opened;w.blocker_tests+=dep.blocker_tests;
-                    w.dependency_rows+=1;
+                    w.accumulate(dep);w.dependency_rows+=1;
                     let (new,refresh)=self.tighten(id,0,tolerance)?;
-                    z=new;w.refreshed+=refresh.refreshed;
+                    z=new;w.accumulate(refresh);
                 }else{more=true;}
             }
             // Alternate target and upstream split opportunities as
@@ -1029,6 +1060,8 @@ impl OrientedSceneResident {
         let mut regions=BTreeMap::new();let mut root_mass=self.root_mass.clone();
         let mut defect=vec![zero();self.surfaces.len()];
         for (&(i,j),region) in &self.regions{
+            work.pair_scan+=1;
+            work.copied_occluders+=blockers.len()+region.occluders.len();
             let r=region.receiver.points(full_domain())?;
             let s=region.source.points(full_domain())?;
             let next=OrientedRegion::new(region.receiver,region.source,blockers.clone())?
@@ -1052,6 +1085,7 @@ impl OrientedSceneResident {
             regions.insert((i,j),next);
         }
         let cert=Self::prior(&self.surfaces,&root_mass,self.first_hit)?;
+        work.certificate_entries=cert.entries;
         let generation=self.generation.checked_add(1).ok_or("scene generation")?;
         let fields=self.transport_fields(&self.surfaces,&cert,&defect)?;
         work.transported_nodes=fields.len();
@@ -1061,6 +1095,7 @@ impl OrientedSceneResident {
         for (&i,cut) in &self.cuts{
             let r=self.nodes[i];let rp=self.surfaces[r.surface].patch.points(r.domain)?;
             for (&j,t) in &cut.terms{
+                work.term_scan+=1;
                 let n=self.nodes[j];let sp=self.surfaces[n.surface].patch.points(n.domain)?;
                 // Cached root mass may have been re-certified using
                 // a different partition even if an individual box clears.
@@ -1075,6 +1110,7 @@ impl OrientedSceneResident {
         }
         for (n,f) in self.nodes.iter_mut().zip(fields){n.field=f;}
         self.blockers=blockers;self.regions=regions;self.root_mass=root_mass;
+        work.angular_cells_discarded=self.angular.values().map(|c|c.cells.len()).sum();
         self.angular.clear();
         self.certificate=cert;self.generation=generation;Ok(work)
     }
