@@ -346,3 +346,18 @@ geometry. Original eight-paper authorship, adopted finite seams
 and unpaid actual algorithms retained. No novelty claim for the
 classical physical laws, subdivision, clipping or modal synthesis.
 No continuum, native performance or wave/Clay acceptance claim.
+
+
+### Source-polygon clipping and smooth ray-map residual
+
+Ivan E. Sutherland and Gary W. Hodgman, Reentrant Polygon
+Clipping, CACM 17(1), 1974, DOI
+https://doi.org/10.1145/360767.360802: classical convex halfspace
+clipping retains original authorship. Standard P1 interpolation,
+shoelace area, homogeneous arithmetic and Snell/Fresnel remain
+classical. Local extension is checked exact source-domain
+integration with interval error, retained 369 region summaries
+and revision-bound conditional smooth residual; no donor code
+copied. Full analytic, arithmetic and performance boundaries in
+[controlling roadmap](RTX_P0_ROADMAP.md). Previous optical/fluid
+paper attribution unchanged.
