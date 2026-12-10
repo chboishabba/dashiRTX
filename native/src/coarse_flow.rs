@@ -44,6 +44,16 @@ pub fn periodic_step(cells:&[u64],den:u64)->R<FineStep>{
     }).collect::<R<Vec<_>>>()?;
     Ok(FineStep{next,face})
 }
+/// Update resident block masses with already acquired interface fluxes.
+/// Boundary flux j is the outgoing flux of block j. No interior scan.
+/// This is not a method for discovering the boundary flux for free.
+pub fn boundary_step(mass:&[u128],outgoing:&[u64])->R<Vec<u128>>{
+    if mass.is_empty()||mass.len()!=outgoing.len(){return Err("coarse boundary extent")}
+    let n=mass.len();
+    (0..n).map(|j|mass[j].checked_add(u128::from(outgoing[(j+n-1)%n]))
+        .and_then(|x|x.checked_sub(u128::from(outgoing[j])))
+        .ok_or("coarse boundary range")).collect()
+}
 /// Exact integrated coarse mass update, using the SAME fine boundary
 /// fluxes. Internal faces cancel; never substitute a mean-only flux.
 pub fn coarse_mass(cells:&[u64],face:&[u64],block:usize)->R<Vec<u128>>{
@@ -78,6 +88,11 @@ mod tests{
         let c=periodic_step(&[4,4,4,4,4,4],8).unwrap();
         let d=periodic_step(&[0,4,8,4,4,4],8).unwrap();
         assert_eq!(coarse_mass(&[4,4,4,4,4,4],&c.face,3).unwrap(),vec![12,12]);
-        assert_ne!(coarse_mass(&[0,4,8,4,4,4],&d.face,3).unwrap(),vec![12,12]);
+        assert_eq!(coarse_mass(&[0,4,8,4,4,4],&d.face,3).unwrap(),vec![9,15]);
+        assert_eq!(boundary_step(&[12,12],&[4,1]).unwrap(),vec![9,15]);
+        let p=[8,4,0,4,4,4];
+        let e=periodic_step(&p,8).unwrap();
+        assert_eq!(moments(&p[..3]).unwrap(),moments(&[0,4,8]).unwrap());
+        assert_eq!(coarse_mass(&p,&e.face,3).unwrap(),vec![13,11]);
     }
 }
