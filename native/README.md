@@ -73,3 +73,33 @@ Native local acceptance: `cargo run --release --manifest-path native/Cargo.toml 
 
 ## First-principles transport representation
 See [../PRIOR_ART.md](../PRIOR_ART.md). Native `optical_chart.rs` compiles finite ordered planar mirror charts and whole-tile affine guards; `operator_chart.rs` shares scalar transfer monomial and ordered alpha algebra. Run `cargo run --release --manifest-path native/Cargo.toml --example optical_acceptance` after native/formal source acceptance. The example compares the selected word against a dense physical reference, not an optimized renderer or complete scene. No GPU claims.
+
+
+## First-hit spectral visual demo (source-written)
+
+The CORE integration example uses the actual closed opaque oriented
+scene solver, retained field bounds, first-hit camera and original CIE
+observer. It requires a sibling dashiCORE checkout with native_fourier
+at the integration dependency path. Native execution not yet verified.
+
+From repository root, after local build qualification:
+
+    cargo test --release --manifest-path native/Cargo.toml
+    cargo test --release --manifest-path native/integration/dashicore/Cargo.toml
+    cargo run --release --manifest-path native/integration/dashicore/Cargo.toml --example oriented_visual_demo -- oriented_demo
+
+The example writes 00_coarse, 01_refined, 02_moved, 03_moved_cold,
+each with _admitted.ppm, _preview.ppm, _status.ppm. Preview midpoint
+is not an admitted code; magenta unresolved and amber spectral
+status remain explicit. The console records surface admission,
+geometry/spectral refusals, acquisition and revision work, and
+warm/cold common admitted surface pixels. Zero common admitted
+surface pixels is inconclusive. No GPU or timing claim.
+
+Executed independent visual target (not native/certified):
+[before/after reference](tests/oriented_visual_reference.svg),
+reproduce with `python native/tests/rtx_visual_reference.py <output.svg>`.
+The three-band NumPy finite quadrature reference is only a diagnostic
+target. The controlling [P0 roadmap](../RTX_P0_ROADMAP.md) defines
+the build, first native image, admission quality, persistent
+presentation and Vulkan milestones.
