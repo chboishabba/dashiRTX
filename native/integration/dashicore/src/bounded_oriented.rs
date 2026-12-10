@@ -233,7 +233,7 @@ struct AngularCut{cells:Vec<AngularCell>}
 pub struct AngularReceipt{pub acquired:usize,pub active_cells:usize,
     pub unresolved_mass:I,pub incoming:I,pub field:I,
     pub hit_tests:usize,pub term_evaluations:usize,pub priority_entries:usize,
-    pub domain_nodes:usize,pub copied_cells:usize}
+    pub domain_nodes:usize,pub copied_cells:usize,pub cut_inventory_scans:usize,pub field_writes:usize}
 fn angular_cell(surfaces:&[OrientedSurface],blockers:&[Surface],receiver:usize,
     origin:Vector,face:usize,uv:Domain,tests:&mut usize)->R<AngularCell>{
     let [a,b]=uv;
@@ -487,7 +487,7 @@ pub struct OrientedSceneWork {pub acquired:usize,pub refreshed:usize,
     pub opened:usize,pub blocker_tests:usize,pub dependency_rows:usize,
     pub kernel_cells:usize,pub root_mass_hits:usize,pub copied_terms:usize,
     pub dirty_scan_terms:usize,pub refresh_scan_terms:usize,pub priority_scan_terms:usize,
-    pub sweep_nodes:usize,pub cut_inventory_scans:usize}
+    pub sweep_nodes:usize,pub cut_inventory_scans:usize,pub field_writes:usize}
 impl OrientedSceneWork{
     fn accumulate(&mut self,b:Self){
         self.acquired+=b.acquired;self.refreshed+=b.refreshed;self.opened+=b.opened;
@@ -496,6 +496,7 @@ impl OrientedSceneWork{
         self.copied_terms+=b.copied_terms;self.dirty_scan_terms+=b.dirty_scan_terms;
         self.refresh_scan_terms+=b.refresh_scan_terms;self.priority_scan_terms+=b.priority_scan_terms;
         self.sweep_nodes+=b.sweep_nodes;self.cut_inventory_scans+=b.cut_inventory_scans;
+        self.field_writes+=b.field_writes;
     }
 }
 #[derive(Clone,Copy,Debug,Default)]
@@ -672,7 +673,7 @@ impl OrientedSceneResident {
         w.acquired+=1;
         Ok(SceneTerm{mass,hull:s.field,contribution:mass.mul(s.field)?,dirty:false})
     }
-    fn publish_field(&mut self,mut id:usize,field:I)->R<()>{
+    fn publish_field(&mut self,mut id:usize,field:I)->R<usize>{
         // Prepare ancestor hulls before publication; every sibling
         // enclosure stays unchanged.
         let mut pending=vec![(id,field)];let mut current=field;
@@ -682,8 +683,9 @@ impl OrientedSceneResident {
             current=field_hull(current,self.nodes[sibling].field)?;
             pending.push((p,current));id=p;
         }
+        let writes=pending.len();
         for (i,x) in pending{self.nodes[i].field=x;}
-        Ok(())
+        Ok(writes)
     }
     /// A complete two-child cover inherits the same physical field.
     /// Source cuts referencing the parent remain valid and can open it.
@@ -751,7 +753,7 @@ impl OrientedSceneResident {
             cut.best=meet(cut.best,cut.total)?;w.opened+=1;
             bound=meet(bound,material.emission.add(material.reflectance.mul(cut.best)?)?)?;
         }
-        self.publish_field(id,bound)?;
+        w.field_writes+=self.publish_field(id,bound)?;
         self.cuts.insert(id,cut);Ok((bound,w))
     }
 
@@ -918,6 +920,7 @@ impl OrientedSceneResident {
             return Err("scene angular budget or model")
         }
         let origin=self.surfaces[n.surface].patch.points(n.domain)?;
+        let cut_inventory_scans=self.angular.len();
         let other=self.angular.values().map(|c|c.cells.len()).sum::<usize>()
             -self.angular.get(&id).map_or(0,|c|c.cells.len());
         let mut acquired=0;let mut hit_tests=0;let mut term_evaluations=0;
@@ -987,9 +990,9 @@ impl OrientedSceneResident {
             field=meet(field,material.emission.add(material.reflectance.mul(incoming)?)?)?;
         }
         let active_cells=cut.cells.len();
-        self.publish_field(id,field)?;self.angular.insert(id,cut);
+        let field_writes=self.publish_field(id,field)?;self.angular.insert(id,cut);
         Ok(AngularReceipt{acquired,active_cells,unresolved_mass:unknown,incoming,field,
-            hit_tests,term_evaluations,priority_entries,domain_nodes,copied_cells})
+            hit_tests,term_evaluations,priority_entries,domain_nodes,copied_cells,cut_inventory_scans,field_writes})
     }
 
     /// Observe a normalized exact chart point. Boundary points take
@@ -1134,6 +1137,9 @@ mod scene_tests{
         let a=scene.angular_probe(0,5,0).unwrap();
         let b=scene.angular_probe(0,8,0).unwrap();
         assert!(b.acquired<=8&&b.active_cells>=a.active_cells);
+        assert_eq!(a.term_evaluations,a.acquired);
+        assert_eq!(b.term_evaluations,b.copied_cells+b.acquired);
+        assert_eq!(b.priority_entries,b.term_evaluations);
         assert!(b.field.endpoints()[0]>=a.field.endpoints()[0]);
         assert!(b.field.endpoints()[1]<=a.field.endpoints()[1]);
         assert_eq!(scene.angular_probe(0,0,0).unwrap().acquired,0);
