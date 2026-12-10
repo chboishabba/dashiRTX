@@ -338,6 +338,17 @@ fn main()->R<()>{
         }
     }
     println!("warm/cold common admitted surface pixels={common} (zero is inconclusive)");
+    // Common-code agreement is weaker than matched admission coverage.
+    // Publish both so the qualification driver cannot label a vacuous
+    // comparison, or an unequal-fidelity timing, as a native pass.
+    let coverage=|v:&[Option<[u8;3]>]|v.iter().filter(|p|p.is_some()).count();
+    let mismatch=moved.iter().zip(&reference).filter(|(a,b)|a.is_some()!=b.is_some()).count();
+    let tile_mismatch=moved_tiles.iter().zip(&cold_tiles).filter(|(a,b)|a.is_some()!=b.is_some()).count();
+    println!("gate room replay warm={} cold={} common={common} coverage_mismatch={mismatch} tile_warm={} tile_cold={} tile_common={common_retained} tile_coverage_mismatch={tile_mismatch}",
+        coverage(&moved),coverage(&reference),coverage(&moved_tiles),coverage(&cold_tiles));
+    println!("gate room static exact=1 admitted={}",coverage(&tiled));
+    println!("gate room refined admitted={} tile_admitted={}",coverage(&refined),coverage(&tiled));
+
     println!("elapsed_ms={} (CPU demo, not matched-quality GPU benchmark)",clock.elapsed().as_millis());
     Ok(())
 }
