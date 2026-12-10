@@ -315,3 +315,20 @@ deposition/reflux identities are not the complete paper methods.
 No copied donor code, no novelty claim for classical identities,
 no performance/physical/kernel promotion. DOI and source attribution
 also registered in respective Agda owners.
+
+
+### Physical linear surface and planar dielectric control
+
+Classical linearized shallow-water characteristics and periodic
+transport (Clawpack Riemann book,
+https://www.clawpack.org/riemann_book/html/Shallow_water.html ),
+Snell refraction, lossless Fresnel power (Born & Wolf,
+Principles of Optics; https://www.rp-photonics.com/fresnel_equations.html )
+and conservative pushforward measure remain classical results.
+Local contribution: finite integer root/flux enclosure on
+admitted planar facets, conservative characteristic evolution,
+source-owned old/new detector incidence and generation-bound
+receiver, not invention of those laws. Original Zhou/Sun,
+Steinberg/Pharr, Hong/Kern, Cirrus, PF-FLIP, VPM authorship and
+remaining algorithm obligations retained. No full-paper,
+nonlinear NS, long-wave accuracy, wave or performance claim.
