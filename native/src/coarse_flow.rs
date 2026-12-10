@@ -96,3 +96,89 @@ mod tests{
         assert_eq!(coarse_mass(&p,&e.face,3).unwrap(),vec![13,11]);
     }
 }
+
+
+/// Integrated shared-face register across an integer number of fine
+/// time steps. Classical finite volume / Berger-Colella reflux;
+/// adaptive trajectory/grid context: Wang, Feng, Li, Zhu (Cirrus,
+/// TOG 2025, DOI 10.1145/3731190); Braun, Bender, Thuerey (PF-FLIP,
+/// TOG 2025, DOI 10.1145/3730854); Balty, Duponcheel, Chatelain
+/// (adaptive VPM, CMAME 2026, DOI 10.1016/j.cma.2025.118638).
+/// This scalar periodic experiment is NOT their fluid solvers.
+#[derive(Clone,Debug)]
+pub struct TimeRegister {
+    block:usize, steps:u64, outgoing:Vec<u64>,
+}
+impl TimeRegister {
+    pub fn new(cells:usize,block:usize)->R<Self>{
+        if cells==0||cells>1_000_000||block==0||cells%block!=0{
+            return Err("flow time partition")
+        }
+        Ok(Self{block,steps:0,outgoing:vec![0;cells/block]})
+    }
+    /// Record exactly the shared boundary flux from each fine step.
+    /// Preflight all additions before publication.
+    pub fn record(&mut self,face:&[u64])->R<()>{
+        if face.len()!=self.outgoing.len()*self.block{return Err("flow time extent")}
+        let steps=self.steps.checked_add(1).ok_or("flow step count")?;
+        let mut next=Vec::with_capacity(self.outgoing.len());
+        for (j,&v) in self.outgoing.iter().enumerate(){
+            next.push(v.checked_add(face[(j+1)*self.block-1]).ok_or("flow time flux overflow")?);
+        }
+        self.outgoing=next;self.steps=steps;Ok(())
+    }
+    pub fn steps(&self)->u64{self.steps}
+    pub fn outgoing(&self)->&[u64]{&self.outgoing}
+    pub fn synchronize(&self,old_mass:&[u128])->R<Vec<u128>>{
+        boundary_step(old_mass,&self.outgoing)
+    }
+}
+/// Exact finite reference producer for the temporal register.
+/// Counts every fine-cell update and register boundary visit.
+/// This is not a sparse adaptive solver.
+pub fn subcycle(cells:&[u64],den:u64,block:usize,steps:u64)
+    ->R<(Vec<u64>,TimeRegister,u64,u64)>{
+    if steps>1_000_000||steps.checked_mul(cells.len() as u64).ok_or("flow work range")?>10_000_000{
+        return Err("flow subcycle budget")
+    }
+    moments(cells)?;
+    let mut reg=TimeRegister::new(cells.len(),block)?;
+    let mut u=cells.to_vec();
+    for _ in 0..steps{
+        let step=periodic_step(&u,den)?;
+        reg.record(&step.face)?;u=step.next;
+    }
+    Ok((u,reg,steps*cells.len() as u64,steps*(cells.len()/block) as u64))
+}
+/// Reflux a provisional coarse state by replacing its OLD integrated
+/// boundary flux with the NEW shared fine flux. Both fluxes must
+/// refer to the same time horizon, orientation and mass units.
+/// No claim that a caller-supplied coarse state is physically valid.
+pub fn reflux(provisional:&[u128],old:&[u64],new:&[u64])->R<Vec<u128>>{
+    let n=provisional.len();
+    if n==0||old.len()!=n||new.len()!=n{return Err("flow reflux extent")}
+    (0..n).map(|j|{
+        let i=(j+n-1)%n;
+        let plus=u128::from(new[i])+u128::from(old[j]);
+        let minus=u128::from(old[i])+u128::from(new[j]);
+        (if plus>=minus{provisional[j].checked_add(plus-minus)}
+        else{provisional[j].checked_sub(minus-plus)}).ok_or("flow reflux range")
+    }).collect()
+}
+#[cfg(test)]
+mod time_tests{
+    use super::*;
+    #[test]fn time_flux_and_reflux_match_fine(){
+        let u=[1,2,9,8,3,5,6,7,4,8,2,1,4,9,3,5,2,6];
+        for b in [3,9]{
+            let old:Vec<_>=u.chunks(b).map(|x|moments(x).unwrap().sum).collect();
+            let (fine,reg,work,boundaries)=subcycle(&u,10,b,9).unwrap();
+            let target:Vec<_>=fine.chunks(b).map(|x|moments(x).unwrap().sum).collect();
+            assert_eq!(reg.synchronize(&old).unwrap(),target);
+            let proposal=vec![1;old.len()];
+            let coarse=boundary_step(&old,&proposal).unwrap();
+            assert_eq!(reflux(&coarse,&proposal,reg.outgoing()).unwrap(),target);
+            assert_eq!(work,162);assert_eq!(boundaries,9*(18/b) as u64);
+        }
+    }
+}
