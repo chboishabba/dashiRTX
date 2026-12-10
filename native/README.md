@@ -189,3 +189,25 @@ mass/momentum deposition extend the existing native owners.
 was run locally (11,803 checks); native tests remain unexecuted.
 These are restricted finite kernels, not the eight complete paper
 solvers or a physical image. The original D0/D1 gate remains.
+
+
+### Restricted physical water detector demonstration
+
+[Controlling roadmap](../RTX_P0_ROADMAP.md), D6c physical
+surface-to-optics weld. LinearSurface evolves classical periodic
+linear characteristics; SnellFacet derives bounded planar ray
+projection and unpolarized Fresnel flux, WaterDetector stages
+old/new facet support, WaterView applies immediate-predecessor
+patches. The native example is source-written, not executed:
+
+    cargo run --release --manifest-path native/Cargo.toml --example water_detector_demo -- water_demo
+
+Produces time-by-detector-bin admitted, diagnostic preview and
+status PPMs. A fixed linear diagnostic intensity code is not
+CIE. Cold comparison, conservation, receiver writes, geometry
+incidences and dense output bytes are reported separately.
+[Executed independent reference](tests/water_caustic_reference.py)
+and [viewed visual control](tests/water_caustic.svg) with
+[generator](tests/water_caustic_visual.py) are committed;
+no native image or physical long-wave accuracy claim. No D6c
+requirement blocks the original D0/D1 room.
