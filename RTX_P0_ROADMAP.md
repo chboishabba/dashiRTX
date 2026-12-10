@@ -3530,3 +3530,87 @@ aperture/general occlusion/spectral path and measured radiometry.
 D6a/b NS369 actual nonlinear pressure/advection and conservative
 adaptive dynamics remain open; D4 RX580 Vulkan matched fidelity
 after native gate. Previous eight-paper attribution retained.
+
+
+## D0–D3 execution gate — native qualification round
+
+Prioritize execution of the existing restricted renderer. Do not
+expand physical scope to compensate for missing native evidence.
+
+Source audit found three concrete qualification gaps: room exit
+success could be vacuous with zero admitted surfaces; camera cold
+comparison shared the lattice acquisition; and no enforced 90%
+admission or matched-coverage gate existed. Changes:
+- 3eed0559: CausticCamera::audit_scalar independently acquires each
+  canonical completed footprint with observe_rect, compares every
+  raw flux interval, then compares all original CIE colour codes and
+  admission bits. Explicit logical inventory counts pixels, demands,
+  precision overlay, pupil/reverse links and pending pairs. This is
+  an acquisition comparator sharing the same physical kernel and
+  display observer, not an independent continuum oracle.
+- b765f35d: camera demonstration emits named nonvacuous admission,
+  scalar and replay evidence for focused, defocused, shifted,
+  moving and static frames; precision-restore audit; progressive
+  stall/round limit; zero static source samples/facets, optical
+  queries and receiver copies; separate warm, cold and audit work.
+- 2c2800cc: room demo exposes common admitted coverage and mismatch
+  counts for dense and tiled warm/cold, static replay and refined
+  surface evidence. Common-code agreement without equal coverage
+  is not matched-fidelity evidence.
+
+[Local qualification driver](native/qualify_native.py) a3a16627,
+Git blob 452bb3ce0b16389ce1f5c9eb71836b2c6310dd1c, uses only Python
+standard library and existing local Cargo toolchain. Offline Cargo,
+no CI, no installer, no SLR, no GPU. Explicit fresh output directory;
+90-second per-stage default deadline, process-group termination,
+atomic report.json checkpoints, build/test/run logs, optional GNU
+time resource logs, local RTX/CORE revision and dirty-state inventory.
+Normal local Cargo cache can be reused on subsequent runs, but evidence
+must come from a fresh directory. Standalone camera qualification
+can still run when the sibling CORE checkout is missing. No claim
+that a 90-second stage cap proves a renderer real-time deadline.
+
+D0: build all targets and run library/integration tests in both
+standalone and CORE integration crates. D1: nonzero admitted
+confirmed-lit camera pixels in all named phases and nonzero
+admitted refined/moved room surfaces; validate actual P6 image
+payloads and status masks. D2: camera confirmed-positive admitted
+over positive plus uncertain illumination >=90% (conservative
+denominator), separately report proven-dark; room accepted over
+resolved geometric surfaces >=90% in refined/moved/cold, retain
+geometry-unresolved and escape counts. D3: exact camera scalar,
+cold and resident replay, precision restoration, zero static
+sampling/acquisition/copies, exact static image; room nonzero
+common and identical warm/cold admission coverage and codes,
+tile coverage and static image comparison. D3 driver pass is
+finite correctness/coverage evidence with work and timing logs,
+not a numeric speedup, allocator-memory proof or GPU acceptance.
+Full successful driver run requires all four gates. Distinct
+missing, incomplete, timeout and failure evidence retained.
+
+Executed locally: driver four unittest methods pass (camera gate
+including missing/duplicate and zero illumination; P6 payload;
+room nonvacuous/coverage/code mismatch; actual pass/fail/timeout
+subprocesses). Driver blob matches executed file. Re-ran original
+batch reference 27,444 and lattice/precision reference 8,784
+counted checks, both exit 0 and original committed blobs match.
+Actual driver preflight exits 2, D0 blocked, D1–D3 not_run:
+cargo/rustc absent from PATH and filesystem; Rust distribution
+host DNS unavailable. Preflight is not a checkout/native run.
+Do not label D1–D3 passed. No new Agda theorem or kernel acceptance.
+No new native output fabricated. Native source audit and qualification
+driver are delivery infrastructure; they do not discharge compilation.
+
+Next action: use the already configured local sibling dashiCORE
+checkout and native toolchain to execute the driver in
+[native instructions](native/README.md). Inspect actual first
+failing stage, fix that concrete defect before broadening physics.
+If room D1/D2 fails, distinguish geometric unresolved from
+spectral unresolved and inspect the native status mask; do not
+retune synthetic exposure or lower the target just to pass.
+If room D3 fails on coverage, converge both retained and cold to
+the same criterion before comparing costs. Retain the matched
+configuration, timing and resource logs. Camera precision overlays
+still must restore before source revision; persistent fine
+transport and adaptive physical geometry remain unpaid, Vulkan D4
+deferred behind D0–D3 native acceptance.
