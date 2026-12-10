@@ -376,3 +376,19 @@ source-owned footprint reuse, old/new support union and original
 resident Frame/CIE revision, conditional smooth admission.
 No donor code copied; no full physical or performance claim.
 See [roadmap](RTX_P0_ROADMAP.md) for tests and exact scope.
+
+
+### Shared source/demand and regular-lattice acquisition
+
+Curtin, March, Ram, Anderson, Gray and Isbell,
+Tree-Independent Dual-Tree Algorithms, ICML 2013,
+PMLR 28(3), 1435–1443,
+https://proceedings.mlr.press/v28/curtin13.html .
+Classical dual-tree pruning, median selection, range searches,
+priority queues, interval meets and lattice indexing are prior
+art. Local extension is complete source-measure pair cuts with
+per-demand lazy upper replacement, camera-lattice dispatch and
+revision-bound selected arithmetic refinement in the original
+Frame/CIE pipeline. No copied donor code or full paper
+reproduction claim. See [roadmap](RTX_P0_ROADMAP.md) for
+finite assumptions, work accounting and acceptance boundary.
