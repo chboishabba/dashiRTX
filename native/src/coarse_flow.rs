@@ -314,3 +314,74 @@ mod linear_surface_tests{
         assert_eq!(w.invariants(),initial);
     }
 }
+
+
+/// Classical finite-depth linear gravity-capillary modes. SI inputs,
+/// no current, viscosity or nonlinear interaction. Selected-mode
+/// synthesis is a reference path, not a new FFT. Floating frequencies
+/// and samples are diagnostic proposals; the rounded nodal geometry
+/// is the exact input of the independent integer optics owner.
+#[derive(Clone,Copy,Debug)]
+pub struct SurfaceMode{pub k:[i32;2],pub amplitude:f64,pub phase:f64}
+#[derive(Clone,Debug)]
+pub struct DispersiveSurface{
+    n:usize,dx:i64,depth:i64,unit:f64,modes:Vec<(SurfaceMode,f64)>,
+}
+impl DispersiveSurface{
+    pub fn new(n:usize,dx:i64,depth:i64,unit:f64,g:f64,sigma_over_rho:f64,modes:Vec<SurfaceMode>)->R<Self>{
+        if !(3..=256).contains(&n)||!(1..=1_000_000).contains(&dx)||
+            !(1..=1_000_000).contains(&depth)||!unit.is_finite()||unit<=0.0||
+            !g.is_finite()||g<=0.0||!sigma_over_rho.is_finite()||sigma_over_rho<0.0||
+            modes.len()>128{return Err("dispersive surface range")}
+        let length=n as f64*dx as f64*unit;
+        let h=depth as f64*unit;
+        let mut out=Vec::new();let mut amplitude=0.0;let mut steepness=0.0;
+        for m in modes{
+            if m.k==[0,0]||m.k.iter().any(|v|v.unsigned_abs() as usize>(n-1)/2)||
+                !m.amplitude.is_finite()||!m.phase.is_finite()||m.phase.abs()>1e6{return Err("dispersive mode")}
+            let k=std::f64::consts::TAU*(m.k[0] as f64).hypot(m.k[1] as f64)/length;
+            let omega=((g*k+sigma_over_rho*k*k*k)*(k*h).tanh()).sqrt();
+            if !omega.is_finite()||omega<=0.0{return Err("dispersion range")}
+            amplitude+=m.amplitude.abs();steepness+=k*m.amplitude.abs();
+            out.push((m,omega));
+        }
+        // Model regime proposal, not a certified nonlinear-error estimate.
+        if amplitude>h/10.0||amplitude/unit>(dx/4) as f64||steepness>0.15{
+            return Err("dispersive small amplitude or slope")}
+        Ok(Self{n,dx,depth,unit,modes:out})
+    }
+    pub fn extent(&self)->(usize,i64,i64){(self.n,self.dx,self.depth)}
+    pub fn frequencies(&self)->Vec<f64>{self.modes.iter().map(|p|p.1).collect()}
+    /// A time-addressable analytic-mode proposal avoids accumulated
+    /// time stepping drift. Returns the actual evaluated term count.
+    /// Dense n² grid, selected modes O(n² M); no FFT claim.
+    pub fn sample(&self,time:f64)->R<(Vec<i64>,usize)>{
+        if !time.is_finite()||time.abs()>1e6{return Err("surface time")}
+        let mut v=Vec::with_capacity(self.n*self.n);
+        for y in 0..self.n{for x in 0..self.n{
+            let mut z=0.0;
+            for &(m,w) in &self.modes{
+                let phase=std::f64::consts::TAU*(m.k[0] as f64*x as f64+
+                    m.k[1] as f64*y as f64)/self.n as f64-w*time+m.phase;
+                z+=m.amplitude*phase.cos();
+            }
+            let z=(z/self.unit).round();
+            if !z.is_finite()||z.abs()>(self.dx/4) as f64||
+                z.abs()>(self.depth/10) as f64{return Err("surface sampled range")}
+            v.push(z as i64);
+        }}
+        Ok((v,self.n*self.n*self.modes.len()))
+    }
+}
+#[cfg(test)]
+mod dispersion_tests{
+    use super::*;
+    #[test]fn selected_mode_period(){
+        let s=DispersiveSurface::new(18,2000,800000,1e-6,9.81,0.000072,
+            vec![SurfaceMode{k:[1,0],amplitude:0.00022,phase:0.0}]).unwrap();
+        let (a,w)=s.sample(0.0).unwrap();
+        assert_eq!(w,324);
+        assert_eq!(a,s.sample(std::f64::consts::TAU/s.frequencies()[0]).unwrap().0);
+        assert_eq!(a[0],220);
+    }
+}
