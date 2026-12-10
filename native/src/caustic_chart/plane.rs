@@ -9,6 +9,7 @@ type Point=[i128;2];
 type Triangle=[Point;3];
 mod clip;
 mod region;
+pub mod batch;
 pub mod camera;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum IntegrationMethod{CheckedClip,Dyadic}
