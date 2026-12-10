@@ -539,6 +539,7 @@ pub struct SurfaceSectionWork{
     pub cut_hits:usize,pub cut_retained_terms:usize,pub cut_checks:usize,
     pub cut_refreshed_terms:usize,pub cut_restarts:usize,pub cut_hint_checks:usize,
     pub cut_geometry_tests:usize,
+    pub dependency_rows:usize,
 }
 type SectionPair=(usize,Rect,Rect);
 /// Persistent geometric source tree. Internal bounds are hulls of
@@ -1179,6 +1180,7 @@ pub struct SurfaceColourWork{
     pub local_terms:usize,pub cold_factors:usize,pub bordered_factors:usize,
     pub hierarchy_nodes:usize,pub hierarchy_splits:usize,
     pub cut_hits:usize,pub cut_refreshed_terms:usize,pub cut_restarts:usize,
+    pub dependency_rows:usize,
 }
 impl SurfaceColourWork{
     pub(crate) fn record(&mut self,w:SurfaceSectionWork){
@@ -1188,6 +1190,7 @@ impl SurfaceColourWork{
         self.cold_factors+=w.cold_factors;self.bordered_factors+=w.bordered_factors;
         self.hierarchy_nodes+=w.hierarchy_nodes;self.hierarchy_splits+=w.hierarchy_splits;
         self.cut_hits+=w.cut_hits;self.cut_refreshed_terms+=w.cut_refreshed_terms;self.cut_restarts+=w.cut_restarts;
+        self.dependency_rows+=w.dependency_rows;
     }
 }
 /// Query a fixed hitscan point on a common physical chart. All bands
