@@ -2298,3 +2298,279 @@ versus sharp images; include worst-case fallback and offscreen/global
 closure. No universal sublinear theorem or performance promotion.
 This is a roadmap/source crosswalk only; no native code, kernel
 execution, GPU benchmark or new formal acceptance in this update.
+
+
+## Controlling cross-domain implementation phase: caustics and multiscale world dynamics (2026-12-10)
+
+This extends D2/D3/D5, not a replacement for D0/D1. No separate
+renderer, universal physics theorem, new FFT or alternate NS Clay
+programme. Read user attachments as proposed comparison: Phasis-like
+sparse multiscale cells, conservative transfers, subcycling and learned
+effective laws; exact Phasis repository, license and claimed named
+implementation structures were not independently verified. Treat as
+candidate inspiration, not adopted code or proof. Camera-conditioned
+detail is a rendering criterion, not a license to stop evolving unseen
+physical state. Offscreen changes can later affect visible observations,
+collisions, pressure, illumination or gameplay.
+
+### Actual prior-owner audit and gap
+
+Agda master TrajectoryProjectionCausticExact (blob 7f2d363e) distinguishes
+projection criticality, stationary action, source weighting, interference
+and distinct histories. AsphericCausticManipulationExact (cefe1852) and
+InverseCausticNumericalProducerExact (ebb9537e) specify ray maps, target
+flux and same-source residuals; their string evidence fields are not
+computed analytic proofs. CatastropheDiffractionNormalFormExact supplies
+fold/Airy and cusp/Pearcey regime labels, not integral evaluation.
+CausticFreeformSourceAtlasExact already attributes Light in Power and
+Zhou/Sun/Deng/Zhang surface-source design (2026). Retain these owners.
+Use actual surface normals, Fresnel/Jones frame and path law before
+classifying a physical caustic. Need complete branches, visibility,
+finite-aperture source/detector measure, flux/étendue and polarization
+where required. Critical determinant alone is not an energy estimate,
+and fold/cusp degeneracy needs derivative/transversality checks.
+
+NS donor: master Docs/roadmaps/NS369SimilarityCertificateReplay20261127.md,
+PR #1279 original orientation/Gram/finite Euler-Galerkin adapter; #1543
+signed rate donor, #1291 indexed geometry, #1551 similarity/multishell.
+Lean #123 signed curl and R854 consumers, coercive/adjoint and quadratic
+inverse bodies are source-written donor math, not a fluid runtime or
+independent continuum solution. Reuse original NSTriadKNComplex3Galerkin-
+EquationAudit and signed three-grade/curl/triad shells; do not infer
+continuum NS regularity, blowup or a universal closure from finite
+calculations. CoarseDynamicsCommutatorExact retains the commuting defect;
+its canonical rational example is not a physical fluid solver. 369
+radix hierarchy in 1D 3, 2D 9, 3D 27 children, orientation/face incidence
+and signed residuals; 3/6/9 physics labels not automatically identical
+to spatial arity. Existing native virtual geometry and source summaries
+remain owners. Native Fourier P0 (selected-output FFT, resident plans,
+strict VkFFT comparison, normalization and boundary checks) is donor,
+not another FFT to implement. Bishop exact Machin binary splitting
+scripts/check_bishop_fast_pi_binary_split.py (513ba638) and
+check_bishop_fast_pi_sympy.py retain rational interval and Gaussian
+identity; same-source Bishop real semantics are distinct. For optical
+phase theta=2*pi*ell/lambda, use an outward pi interval and path-length
+interval with same units; error <= 2*pi_upper*delta_ell/lambda +
+2*delta_pi*|ell|/lambda (if lambda exact and delta_pi encloses chosen pi
+approximation). Chord <= min(2,phase error); wavelength uncertainty,
+amplitude, accumulation, aliasing and quadrature separately charged.
+Do not make fastest-pi throughput a per-ray computation or claim it
+proves the fastest FFT. Cache phase constants at precision keyed by
+actual error budget; benchmark bit complexity and shared setup.
+
+### Executed finite progress (not a physical lens or 3D Navier-Stokes run)
+
+Native src/caustic_chart.rs 39b3472b/1e6e5831, exported 1437cdd7:
+fold normal form f(s)=s^2+shift, uniform integer source points
+[-radius,radius]. Strict half-open prefix on |s| via monotone binary
+search; both branches retained, zero counted once. Exact selected bin
+mass prefix(right)-prefix(left); O(log N) predicates per edge, O(m log N)
+for m selected bins, no dense source enumeration. Shift delta returns
+signed nonzero mass changes with complete edge scan still charged.
+Continuous uniform [-1,1] with normalized source flux, x=s^2:
+CDF sqrt(x) for 0<=x<=1; bin sqrt(b)-sqrt(a). Integer outward sqrt
+bracket with input/scale <=2^40, intermediates <=2^120; no point
+Jacobian division at the fold. No wave Airy evaluator, no arbitrary
+source measure/physical map producer. For same measure and
+|g-f|<=delta, eroded B-=[a+delta,b-delta) (empty if reversed)
+and dilated B+=[a-delta,b+delta) give exact inclusion
+f^-1(B-) subset g^-1(B) subset f^-1(B+); native bounded_bin for
+finite uniform lattice. Use projection error to decide coarse admission
+even at singularity. Nonuniform weight requires existing source prefix/
+moment producer; delta mass and spectral/energy transfer need explicit
+normalization and chart registration.
+
+Native src/coarse_flow.rs ea206a1b/b3842178, exported 733d5407:
+restricted periodic scalar nonnegative quantized Burgers-like experiment,
+face flux floor(u^2/(2*den)), checked ranges, u<=den input. Same shared
+face used once; fine step u'_i=u_i+F_(i-1)-F_i. Block balance
+M'=M+F_left-F_right, internal faces cancel. Resident boundary_step
+uses block masses and already acquired boundary fluxes, O(block count)
+without interior scan; discovery or flux prediction is not free.
+Retained moments n,M,Q=sum(u^2), exact merge and variance numerator
+nQ-M^2=sum_{i<j}(u_i-u_j)^2. Counterexample [4,4,4] and [0,4,8] have
+same mass 12 but next block mass 12 vs 9 with left incoming 1.
+Permutation [8,4,0] has identical mass and quadratic (indeed all
+permutation-invariant moments) as [0,4,8] but next mass 13. Therefore
+even moment-rich coarse law cannot infer boundary flux from unordered
+statistics. Need oriented boundary traces, subgrid residual and time
+flux registers; learned graduation is a proposal, not closure proof.
+For equal-volume velocity vectors M=sum u,Q=sum uu^T,
+nQ-MM^T=sum_{i<j}(u_i-u_j)(u_i-u_j)^T. PSD unresolved stress is exact
+but its divergence/transport needs actual face and time data. Do not
+assume vector velocity energy equals mass-weighted kinetic energy in
+variable-density flow. Integer conservation does not imply continuum
+accuracy, incompressibility or stable pressure/energy dynamics.
+
+Formal source-written in existing Agda owners (specialist branch):
+TrajectoryProjectionCausticExact.DetectorFluxPartition 3c19d803/38fb2186
+proves disjoint detector split flux conservation and pointwise
+eroded/dilated guards on Nat chart; geometric classification, signed/
+real measure and machine correspondence still separate.
+CoarseDynamicsCommutatorExact.FiniteFluxSeam 0e296520/bf0c3d94 proves
+shared-face balance composition, concrete mass-only and mass+quadratic
+nonfactorability. No new postulates. Not kernel checked; no Lean
+duplicate introduced. Cross-prover use original NS source owners;
+do not mark Clay obligations closed.
+
+Independent local verification, no CI: native/tests/caustic_flow_reference.py
+119a33df (blob df8d8b8018ea49abc8f52d702f44b1c200375015), 34527
+assertions, 7963 bins (both old/new dense checks), 8000 block seams,
+2000 rational square-root brackets and symbolic three-cell identity.
+native/tests/caustic_boundary_reference.py c03eed66 (blob
+2b48730fb7cb59342ab9ce147ab2890f5982183c), 5802 assertions including
+5000 perturbed-bin enclosures, 800 resident block boundary comparisons,
+permutation obstruction and exact 3x3 tensor identity. Total 40329.
+native/tests/caustic_flow_visual.py (8d8c3a6d, blob c84f045158fac060b59161d2ab16f699e4c03ceb)
+and [viewed visual proof/control](native/tests/caustic_flow.svg)
+(fa98df81, blob a75557c5979f6bb07f628381c307dce4a08a71a2) generated
+locally, inspected, corrected detector label, re-viewed, exact hashes
+matched. SVG shows normal-form projection and scalar periodic step,
+not native renderer output. All native regressions unexecuted:
+Rust, Agda and Lean unavailable here. No GPU, CI, SLR changes.
+
+### C4-style component and data ownership view
+
+```plantuml
+@startuml
+rectangle "World dynamics (retained)" as W
+rectangle "369 region / face / time hierarchy" as H
+rectangle "Geometry & optical chart" as G
+rectangle "Forward physical transport" as T
+rectangle "Endpoint aperture / tile demand" as P
+rectangle "Observer + resident delta presentation" as V
+rectangle "Native Fourier / phase constants" as F
+W --> H : conservative step + signed residual
+H --> G : surface, normals, boundary uncertainty
+G --> T : ordered optical interactions
+P --> G : projected support / reverse demand
+P --> T : backward influence and residual budget
+F --> W : selected spectral operators
+F --> T : regional wave propagation
+T --> V : physical enclosures
+V --> P : reopen only failed admission
+H --> V : versioned affected support
+@enduml
+```
+This is a component/dataflow diagram, not a claim of implemented
+interface completeness. Keep authoritative physical state separate from
+camera and presentation state, source IDs/units/version/order stable.
+Formal ZKP-style work contract: O=physical and endpoint observables,
+R=required matched-fidelity result, C=existing code owners, S=retained
+world and camera state, L=indexed spatial/temporal/spectral carrier,
+P=coarse proposal, G=admitted residual guard, F=unpaid error/cost gap.
+Precondition same physical law, chart/units, complete support and
+declared error; invariants conservative face ownership and signed
+residual, flux branch uniqueness, spectral coherence, generation;
+postcondition accepted observation or explicit Unknown, not silently
+discarded fine state. Separate model risk, resource risk and actual
+acceptance. ISO/ITIL/NIST/quality requirements are design inputs:
+traceable provenance, change/revision controls, input/range validation,
+fail-closed error, accessibility/plain language status, reproducible
+tests and matched quality. No audited certification or compliance claim.
+
+### Phases and exact remaining implementation/analytic welds
+
+D0/D1 unchanged: compile and run existing native pinhole room;
+do not require a physics engine to make the first actual native image.
+D2a/b joint screen/world pull, shared geometry across bands, certified
+observer residual, per-term and blocker inverse incidence as above.
+D2c physical aperture/bokeh, complete visibility, rack focus and
+optical detail-versus-cost demonstration.
+D3 resident optical delta: camera/physical state revisions separated,
+old/new source and observation support, original Frame/ResidentView
+patch protocol, warm/cold matched fidelity and changed-write accounting.
+D4 Vulkan on RX580: existing CORE/FFT, fences, resident resources, time
+and traffic, compare strong baselines at matched model/error. No
+hardware ray tracing assumption.
+
+D5a caustic producer: (1) connect finite detector pullback to actual
+surface and SourceResident measure; ray-map derivation using Snell/
+reflection and geometric frame, derivative interval and branch
+coverage, finite source/pupil/visibility; (2) adaptive fold/cusp
+normal-form chart with map-error certificate, not inverse Jacobian at
+criticality; verify preimage flux/energy, detector integration and
+normalization against independent dense path/finite-aperture reference;
+(3) physical Airy/Pearcey/straightedge wave transition with quantitative
+validity/remainder and common amplitude/power chart, selected-output
+Fourier/RS (not unqualified periodic FFT); (4) inverse manipulation via
+existing numerical producer, actual same-surface ray law, target
+residual, integrability, boundary/visibility and finite source. No
+fresh conditional inverse theorem instead of producing these residuals.
+Visual controls: moving glass/water/curved reflector, caustic fold
+motion, extended light, edge and focus changes, actual native admitted
+image + uncertainty map, compare ReSTIR/manifold and wave references.
+
+D6a world physics kernel (parallel with D5 after D1): finite periodic
+incompressible velocity/vorticity solver from actual NS Galerkin owner,
+conservative divergence/pressure projection, discrete energy and
+advection/viscosity balance, zero mode and alias/dealias, stable step
+condition; start 2D periodic finite fixture then 3D signed curl/triad
+operator. Use existing FFT for periodic pressure/diffusion with
+same discretized symbol, nonperiodic/multiphase need boundary-aware
+operator/multigrid rather than periodic substitution. Compare manufactured
+solution, dense same-model timestep, conservation and convergence
+against refinement. This is engineering, not a solution of Clay.
+
+D6b 369 space-time adaptive dynamics: conservative integrated face
+fluxes and time subcycling (coarse step spans an integer number of
+fine steps, reflux with exact same shared integrated flux), prolong/
+restrict preserving mass/momentum and explicitly accounted energy/
+charge where model applies, positivity/CFL, local closure residual
+including ordered face traces, pressure/nonlocal influence and memory.
+Use coarse predictor only under a posteriori physical and requested
+observable error and time-horizon guard; reopen on failure, no
+camera-only deletion of future physical influence. Learned sparse
+regression is optional proposal with independent residual/long-horizon
+validation, not training-set-only acceptance. Compare AMR, adaptive
+particle-grid, VOF/phase-field, vortex particle-mesh; do not require
+all solvers. Record fine fallback and nonlocal coupling cost.
+
+D6c coupled demo: evolving shallow-water/heightfield surface from
+declared physical dynamics -> normal/curvature/displacement enclosures
+-> actual refracted/reflected map -> detector caustic and aperture
+observation. Start one-way fluid-to-optics coupling; optical force/
+heating feedback only with physical constitutive law and conserved
+exchange. Exact detector support error and old/new geometry/field
+innovation -> existing reverse incidence -> resident changed tiles.
+Demonstrate moving water caustics, rack focus, offscreen dynamics and
+cold/warm replay. Same source and physical time chart, explicit
+disocclusion, no fabricated rendered result. Add inverse wave-shape
+manipulation only via admitted source/target residuals.
+
+D6d scale/world engine integration: deterministic generation with
+stable source identity and mutable state persistence; distinguish
+procedural content from solved physical evolution and learned effective
+law from exact renormalization. Multiscale collision/rigid body and
+coupled media follow validated core. No assertion of quantum-to-universe
+physics or universal generator. Original complexity P0 remains:
+charge setup/H, active hierarchy/face/triad/optical modes, physical
+steps (including subcycles), acquisition/discovery, closure, memory,
+actual resident updates and dense presentation. Report error vs cost,
+held-out temporal horizon, conservation drift, coverage/refusals,
+cold/warm same-fidelity performance and fallback. Native compiler,
+analytic continuum and physical calibration acceptance are separate.
+
+### Source comparisons (2025-2026)
+
+Guided ReSTIR FG+ (Kern et al., EGSR 2026):
+https://diglib7.eg.org/items/f4bbd38a-fda9-4c43-afc9-dd31e3c5eec1 ;
+Steinberg/Pharr Wave Tracing (2026):
+https://research.nvidia.com/labs/rtr/publication/steinberg2026pathintegral/ ;
+Hong et al. Sample Space Partitioning and Spatiotemporal Resampling
+for Specular Manifold Sampling (2025):
+https://research.nvidia.com/labs/rtr/publication/hong2025partition/ ;
+Zhou et al. Computational Caustic Design for Surface Light Source
+(2026 journal, 2025 preprint): https://arxiv.org/abs/2511.09361 ;
+Sun/Deng/Zhang Double-Freeform Lens Design (2026 preprint):
+https://arxiv.org/abs/2604.00831 ;
+Cirrus adaptive hybrid particle-grid flow maps (2025):
+https://doi.org/10.1145/3731190 ;
+Adaptive Phase-Field-FLIP (2025):
+https://www.animation.rwth-aachen.de/publication/0594/ ;
+adaptive vortex particle-mesh (2026):
+https://doi.org/10.1016/j.cma.2025.118638 .
+These are algorithmic/physical comparators, not adopted implementation
+or evidence of relative speed. Preserve classical finite-volume/reflux,
+LES stress, pushforward measure, fold normal form and binary search
+attribution, plus previous source ledgers. No universal optimality.
