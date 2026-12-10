@@ -88,6 +88,7 @@ impl Facet{
 pub struct PlaneWork{
     pub mode_terms:usize,pub samples:usize,pub facets:usize,pub incidences:usize,
     pub subdivision_nodes:usize,pub touched_bins:usize,
+    pub facet_candidates:usize,pub retained_term_reads:usize,pub retained_terms:usize,
 }
 #[derive(Clone,Debug)]
 pub struct PlanePatch{
@@ -102,6 +103,7 @@ pub struct PlaneDetector{
     surface:DispersiveSurface,time:f64,heights:Vec<i64>,facets:Vec<Facet>,
     x:Vec<i128>,y:Vec<i128>,a:i64,b:i64,depth:u8,masses:Vec<[u128;2]>,
     owner:u64,generation:u64,last:Option<PlanePatch>,
+    terms:Vec<Vec<(usize,[u128;2])>>,term_count:usize,
 }
 impl PlaneDetector{
     fn partition(e:&[i128])->bool{
@@ -113,6 +115,7 @@ impl PlaneDetector{
     pub fn facets(&self)->&[Facet]{&self.facets}
     pub fn generation(&self)->u64{self.generation}
     pub fn time(&self)->f64{self.time}
+    pub fn term_count(&self)->usize{self.term_count}
     fn visit(&self,f:Facet,work:&mut PlaneWork,budget:usize,
         mut consume:impl FnMut(usize,[u128;2])->R<()>)->R<()>{
         let (x0,x1)=f.support(&self.x,0);let(y0,y1)=f.support(&self.y,1);
@@ -135,13 +138,19 @@ impl PlaneDetector{
         let owner=crate::NEXT_OWNER.fetch_update(std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,|v|v.checked_add(1)).map_err(|_|"plane owner")?;
         let mut d=Self{surface,time,heights,facets,x,y,a,b,depth,masses:vec![],
-            owner,generation:0,last:None};
-        let mut work=PlaneWork{mode_terms:terms,samples:n*n,facets:count,..PlaneWork::default()};
+            owner,generation:0,last:None,terms:Vec::with_capacity(count),term_count:0};
+        let mut work=PlaneWork{mode_terms:terms,samples:n*n,facets:count,facet_candidates:count,..PlaneWork::default()};
         let mut masses=vec![[0u128;2];(d.x.len()-1)*(d.y.len()-1)];
-        for &f in &d.facets{d.visit(f,&mut work,budget,|i,v|{
-            for k in 0..2{masses[i][k]+=v[k];}Ok(())
-        })?;}
-        d.masses=masses;Ok((d,work))
+        for &f in &d.facets{
+            let mut row=Vec::new();
+            d.visit(f,&mut work,budget,|i,v|{
+                if v[1]!=0{row.push((i,v));for k in 0..2{masses[i][k]+=v[k];}}Ok(())
+            })?;
+            d.term_count+=row.len();
+            if d.term_count>2_000_000{return Err("plane retained term cap")}
+            d.terms.push(row);
+        }
+        work.retained_terms=d.term_count;d.masses=masses;Ok((d,work))
     }
     pub fn advance(&mut self,time:f64,budget:usize)->R<PlanePatch>{
         if time<self.time{return Err("plane time order")}
@@ -157,20 +166,26 @@ impl PlaneDetector{
             }}
         }}
         if dirty.len()>budget{return Err("plane facet budget")}
-        let mut work=PlaneWork{mode_terms:terms,samples:n*n,..PlaneWork::default()};
+        let mut work=PlaneWork{mode_terms:terms,samples:n*n,facet_candidates:dirty.len(),..PlaneWork::default()};
+        let mut term_count=self.term_count;
         let mut totals:BTreeMap<usize,[[u128;2];2]>=BTreeMap::new();
         let mut edits=Vec::new();
         for id in dirty{
             let f=Facet::new(n,id,dx,h,&heights,self.a,self.b)?;
             if f==self.facets[id]{continue}
             work.facets+=1;
-            for (side,g) in [self.facets[id],f].into_iter().enumerate(){
-                self.visit(g,&mut work,budget,|i,v|{
-                    let a=totals.entry(i).or_default();
-                    for k in 0..2{a[side][k]+=v[k];}Ok(())
-                })?;
-            }
-            edits.push((id,f));
+            let mut row=Vec::new();
+            work.retained_term_reads+=self.terms[id].len();
+            if work.retained_term_reads>budget{return Err("plane retained read budget")}
+            for &(i,v) in &self.terms[id]{let a=totals.entry(i).or_default();
+                for k in 0..2{a[0][k]+=v[k];}}
+            self.visit(f,&mut work,budget,|i,v|{
+                if v[1]!=0{row.push((i,v));let a=totals.entry(i).or_default();
+                    for k in 0..2{a[1][k]+=v[k];}}Ok(())
+            })?;
+            term_count=term_count-self.terms[id].len()+row.len();
+            if term_count>2_000_000{return Err("plane retained term cap")}
+            edits.push((id,f,row));
         }
         work.touched_bins=totals.len();
         let mut changes=Vec::new();
@@ -181,7 +196,8 @@ impl PlaneDetector{
             if v[0]>v[1]{return Err("plane enclosure")}
             if v!=self.masses[i]{changes.push((i,v));}
         }
-        for (i,f) in edits{self.facets[i]=f;}
+        for (i,f,row) in edits{self.facets[i]=f;self.terms[i]=row;}
+        self.term_count=term_count;work.retained_terms=term_count;
         for &(i,v) in &changes{self.masses[i]=v;}
         let patch=PlanePatch{owner:self.owner,parent:self.generation,generation:next,changes,work};
         self.heights=heights;self.time=time;self.generation=next;self.last=Some(patch.clone());
