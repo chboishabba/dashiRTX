@@ -21,18 +21,32 @@ fn images(out:&Path,name:&str,w:usize,h:usize,v:&CausticView)->R<()>{
     }
     Ok(())
 }
+fn admission(name:&str,f:&CausticCamera)->R<()>{
+    let a=f.illumination_admission()?;
+    println!("gate camera {name} positive={} positive_admitted={} uncertain={} uncertain_admitted={} dark={} dark_admitted={}",
+        a.positive,a.positive_admitted,a.uncertain,a.uncertain_admitted,a.dark,a.dark_admitted);
+    println!("inventory {name} {:?}",f.logical_inventory());
+    Ok(())
+}
+fn audit(name:&str,d:&PlaneDetector,f:&CausticCamera,budget:usize)->R<()>{
+    let t=Instant::now();let w=f.audit_scalar(d,budget)?;
+    println!("gate scalar {name} demands={} pixels={} us={} work={w:?}",
+        w.queried_demands,w.colour_pixels,t.elapsed().as_micros());
+    Ok(())
+}
 fn check(name:&str,d:&PlaneDetector,c:Camera,lens:&Lens,s:ReceiverSpectrum,
     f:&CausticCamera,v:&CausticView,budget:usize,w:&CameraWork,elapsed:u128)->R<()>{
     let t=Instant::now();
     let (cold,cw)=CausticCamera::new(d,c,20000,lens.clone(),s,budget)?;
+    let cold_us=t.elapsed().as_micros();let compare=Instant::now();
     if v.pixels()!=cold.frame().pixels()||v.admission()!=cold.admission()||
        v.pixels()!=f.frame().pixels()||v.admission()!=f.admission(){
         return Err("camera cold/resident replay mismatch".into())
     }
     println!("{name} warm_us={elapsed} cold_camera_us={} warm={w:?} cold={cw:?} admitted={}/{} dense_payload_bytes={}",
-        t.elapsed().as_micros(),v.admission().iter().filter(|&&a|a).count(),c.width*c.height,6*c.width*c.height);
-    println!("{name} illuminated={:?}",f.illumination_admission()?);
-    Ok(())
+        cold_us,v.admission().iter().filter(|&&a|a).count(),c.width*c.height,6*c.width*c.height);
+    println!("gate replay {name} exact=1 compare_us={}",compare.elapsed().as_micros());
+    admission(name,f)?;audit(name,d,f,budget)?;Ok(())
 }
 fn main()->R<()>{
     let out=std::env::args().nth(1).unwrap_or_else(||"caustic_camera_demo".into());
@@ -57,8 +71,9 @@ fn main()->R<()>{
     images(out,"progress_0",c.width,c.height,&v)?;
     let mut round=0;
     while f.pending_pairs()!=0{
-        round+=1;
+        round+=1;if round>10000{return Err("progressive round limit".into())}
         let t=Instant::now();let w=f.refine(&d,1024,budget)?;let copied=v.apply(&f)?;
+        if w.batch_pairs==0&&f.pending_pairs()!=0{return Err("progressive stalled".into())}
         println!("progress={round} us={} copies={copied} work={w:?} illuminated={:?}",
             t.elapsed().as_micros(),f.illumination_admission()?);
         images(out,&format!("progress_{round}"),c.width,c.height,&v)?;
@@ -67,6 +82,7 @@ fn main()->R<()>{
     if v.pixels()!=cold.frame().pixels()||v.admission()!=cold.admission(){
         return Err("progressive/lattice mismatch".into())
     }
+    println!("gate replay focused exact=1");admission("focused",&f)?;audit("focused",&d,&f,budget)?;
     images(out,"focused",c.width,c.height,&v)?;
     for precision in [256,1024]{
         let t=Instant::now();let w=f.refine_precision(&d,precision,budget)?;let copied=v.apply(&f)?;
@@ -78,23 +94,27 @@ fn main()->R<()>{
     if v.pixels()!=cold.frame().pixels()||v.admission()!=cold.admission(){
         return Err("precision restore mismatch".into())
     }
+    println!("gate replay precision_restore exact=1");audit("precision_restore",&d,&f,budget)?;
     lens.focus=40000;
     let t=Instant::now();let w=f.relens(&d,lens.clone(),budget)?;let copied=v.apply(&f)?;
-    println!("focus_receiver_copies={copied}");
-    check("defocus",&d,c,&lens,s,&f,&v,budget,&w,t.elapsed().as_micros())?;
+    let elapsed=t.elapsed().as_micros();println!("focus_receiver_copies={copied}");
+    check("defocus",&d,c,&lens,s,&f,&v,budget,&w,elapsed)?;
     images(out,"defocused",c.width,c.height,&v)?;
     c.cx+=1;
     let t=Instant::now();let w=f.recamera(&d,c,budget)?;let copied=v.apply(&f)?;
-    println!("shift_receiver_copies={copied}");
-    check("shift",&d,c,&lens,s,&f,&v,budget,&w,t.elapsed().as_micros())?;
+    let elapsed=t.elapsed().as_micros();println!("shift_receiver_copies={copied}");
+    check("shift",&d,c,&lens,s,&f,&v,budget,&w,elapsed)?;
     images(out,"shifted",c.width,c.height,&v)?;
     for (name,time) in [("moving",0.025),("static",0.025)]{
         let start=Instant::now();let p=d.advance(time,budget)?;
         println!("{name} source_us={} work={:?}",start.elapsed().as_micros(),p.work);
         let t=Instant::now();let w=f.sync(&d,budget)?;let copied=v.apply(&f)?;
-        println!("{name} receiver_copies={copied}");
-        check(name,&d,c,&lens,s,&f,&v,budget,&w,t.elapsed().as_micros())?;
-        if name=="static"&&(w.queried_demands!=0||copied!=0){return Err("static acquisition".into())}
+        let elapsed=t.elapsed().as_micros();println!("{name} receiver_copies={copied}");
+        check(name,&d,c,&lens,s,&f,&v,budget,&w,elapsed)?;
+        if name=="static"{
+            if w.queried_demands!=0||copied!=0||p.work.samples!=0||p.work.facets!=0{return Err("static acquisition".into())}
+            println!("gate static camera queries=0 copies=0 samples=0 facets=0");
+        }
         images(out,name,c.width,c.height,&v)?;
     }
     Ok(())
