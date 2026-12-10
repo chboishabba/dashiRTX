@@ -5,7 +5,7 @@
 use dashi_native_fourier::selected_bounds::{Interval as I,ComplexBox as C,SCALE};
 use dashi_rtx::optical_chart::{Surface,Material};
 use super::bounded_material::{BoundedInterface,BoundedJones,RefractionRegime};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,BTreeSet};
 type R<T>=Result<T,&'static str>;
 pub type Vector=[I;3];
 pub type Domain=[I;2];
@@ -481,13 +481,15 @@ struct FieldNode {surface:usize, domain:Domain, parent:Option<usize>,
 #[derive(Clone,Copy,Debug)]
 struct SceneTerm {mass:I, hull:I, contribution:I, dirty:bool}
 #[derive(Clone,Debug)]
-struct SceneCut {terms:BTreeMap<usize,SceneTerm>, total:I,best:I,generation:u64}
+struct SceneCut {terms:BTreeMap<usize,SceneTerm>, total:I,best:I,generation:u64,can_open:bool}
 #[derive(Clone,Copy,Debug,Default)]
 pub struct OrientedSceneWork {pub acquired:usize,pub refreshed:usize,
     pub opened:usize,pub blocker_tests:usize,pub dependency_rows:usize,
     pub kernel_cells:usize,pub root_mass_hits:usize,pub copied_terms:usize,
     pub dirty_scan_terms:usize,pub refresh_scan_terms:usize,pub priority_scan_terms:usize,
-    pub sweep_nodes:usize,pub cut_inventory_scans:usize,pub field_writes:usize}
+    pub sweep_nodes:usize,pub cut_inventory_scans:usize,pub field_writes:usize,
+    pub reverse_notifications:usize,pub reverse_links_added:usize,pub reverse_links_removed:usize,
+    pub stable_row_hits:usize,pub priority_pops:usize}
 impl OrientedSceneWork{
     fn accumulate(&mut self,b:Self){
         self.acquired+=b.acquired;self.refreshed+=b.refreshed;self.opened+=b.opened;
@@ -497,6 +499,9 @@ impl OrientedSceneWork{
         self.refresh_scan_terms+=b.refresh_scan_terms;self.priority_scan_terms+=b.priority_scan_terms;
         self.sweep_nodes+=b.sweep_nodes;self.cut_inventory_scans+=b.cut_inventory_scans;
         self.field_writes+=b.field_writes;
+        self.reverse_notifications+=b.reverse_notifications;self.reverse_links_added+=b.reverse_links_added;
+        self.reverse_links_removed+=b.reverse_links_removed;self.stable_row_hits+=b.stable_row_hits;
+        self.priority_pops+=b.priority_pops;
     }
 }
 #[derive(Clone,Copy,Debug,Default)]
@@ -517,6 +522,10 @@ pub struct OrientedSceneResident {
     roots:Vec<usize>, cuts:BTreeMap<usize,SceneCut>, angular:BTreeMap<usize,AngularCut>, certificate:SceneCertificate,
     generation:u64, node_limit:usize, term_limit:usize, sweep_cursor:usize,
     build_work:OrientedSceneBuildWork,
+    // Exactly one reverse link for each retained (receiver, source) term.
+    subscribers:BTreeMap<usize,BTreeSet<usize>>, pending:BTreeSet<usize>, term_count:usize,
+    // Monotone within a scene, including same-generation field changes.
+    field_epoch:u64,
 }
 fn field_hull(a:I,b:I)->R<I>{
     let [l,h]=a.endpoints();let [m,n]=b.endpoints();I::new(l.min(m),h.max(n))
@@ -644,7 +653,8 @@ impl OrientedSceneResident {
         })).collect::<R<Vec<_>>>()?;
         let roots=(0..surfaces.len()).collect();
         Ok(Self{blockers,first_hit,surfaces,regions,root_mass,nodes,roots,cuts:BTreeMap::new(),angular:BTreeMap::new(),
-            certificate,generation:0,node_limit,term_limit,sweep_cursor:0,build_work})
+            certificate,generation:0,node_limit,term_limit,sweep_cursor:0,build_work,
+            subscribers:BTreeMap::new(),pending:BTreeSet::new(),term_count:0,field_epoch:0})
     }
     pub fn build_work(&self)->OrientedSceneBuildWork{self.build_work}
     pub fn roots(&self)->&[usize]{&self.roots}
@@ -657,7 +667,26 @@ impl OrientedSceneResident {
         [self.surfaces.len(),self.nodes.len(),self.regions.len(),self.cuts.len(),
             self.retained_terms(),self.angular.values().map(|c|c.cells.len()).sum()]
     }
-    pub fn retained_terms(&self)->usize{self.cuts.values().map(|c|c.terms.len()).sum()}
+    pub fn retained_terms(&self)->usize{self.term_count}
+    pub fn field_epoch(&self)->u64{self.field_epoch}
+    pub fn reverse_inventory(&self)->[usize;3]{
+        [self.subscribers.len(),self.subscribers.values().map(|r|r.len()).sum(),self.pending.len()]
+    }
+    fn notify_source(&mut self,source:usize)->usize{
+        if let Some(rows)=self.subscribers.get(&source){
+            let n=rows.len();self.pending.extend(rows.iter().copied());n
+        }else{0}
+    }
+    fn add_link(&mut self,source:usize,row:usize){
+        let fresh=self.subscribers.entry(source).or_default().insert(row);
+        debug_assert!(fresh);self.term_count+=1;
+    }
+    fn remove_link(&mut self,source:usize,row:usize){
+        let rows=self.subscribers.get_mut(&source).expect("indexed source");
+        assert!(rows.remove(&row),"indexed row");
+        if rows.is_empty(){self.subscribers.remove(&source);}
+        self.term_count-=1;
+    }
     fn term(&self,receiver:usize,source:usize,w:&mut OrientedSceneWork)->R<SceneTerm>{
         let r=self.nodes[receiver];let s=self.nodes[source];
         let key=(r.surface,s.surface);
@@ -673,7 +702,7 @@ impl OrientedSceneResident {
         w.acquired+=1;
         Ok(SceneTerm{mass,hull:s.field,contribution:mass.mul(s.field)?,dirty:false})
     }
-    fn publish_field(&mut self,mut id:usize,field:I)->R<usize>{
+    fn publish_field(&mut self,mut id:usize,field:I)->R<(usize,usize)>{
         // Prepare ancestor hulls before publication; every sibling
         // enclosure stays unchanged.
         let mut pending=vec![(id,field)];let mut current=field;
@@ -683,9 +712,17 @@ impl OrientedSceneResident {
             current=field_hull(current,self.nodes[sibling].field)?;
             pending.push((p,current));id=p;
         }
-        let writes=pending.len();
-        for (i,x) in pending{self.nodes[i].field=x;}
-        Ok(writes)
+        let changed=pending.iter().any(|&(i,x)|self.nodes[i].field!=x);
+        let epoch=if changed{self.field_epoch.checked_add(1).ok_or("scene field epoch")?}
+            else{self.field_epoch};
+        let mut writes=0;let mut notices=0;
+        for (i,x) in pending{
+            if self.nodes[i].field!=x{
+                self.nodes[i].field=x;writes+=1;notices+=self.notify_source(i);
+            }
+        }
+        self.field_epoch=epoch;
+        Ok((writes,notices))
     }
     /// A complete two-child cover inherits the same physical field.
     /// Source cuts referencing the parent remain valid and can open it.
@@ -697,7 +734,13 @@ impl OrientedSceneResident {
         for domain in [a,b]{self.nodes.push(FieldNode{
             surface:p.surface,domain,parent:Some(id),children:None,field:p.field});}
         self.nodes[id].children=Some(children);
-        self.cuts.remove(&id);self.angular.remove(&id);Ok(children)
+        if let Some(c)=self.cuts.remove(&id){
+            for j in c.terms.keys(){self.remove_link(*j,id);}
+        }
+        self.pending.remove(&id);
+        // Existing terms naming this source become eligible to open.
+        self.notify_source(id);
+        self.angular.remove(&id);Ok(children)
     }
     /// Resume the receiver's complete forest cut. Budget counts newly
     /// acquired terms (including root terms on a cold row); refreshes
@@ -706,16 +749,24 @@ impl OrientedSceneResident {
         let r=*self.nodes.get(id).ok_or("scene node")?;
         if r.children.is_some()||tolerance<0||budget>8191{return Err("scene receiver or budget")}
         let mut w=OrientedSceneWork::default();
-        w.cut_inventory_scans+=self.cuts.len();
+        // A stable row with no changed upstream hull/topology and
+        // no new geometry reservation has no work to replay.
+        if let Some(c)=self.cuts.get(&id){
+            if c.generation==self.generation&&!self.pending.contains(&id)&&
+                (width(r.field)<=tolerance||budget<2||self.term_count>=self.term_limit||!c.can_open){
+                w.stable_row_hits=1;return Ok((r.field,w))
+            }
+        }
         let other=self.retained_terms()-self.cuts.get(&id).map_or(0,|c|c.terms.len());
+        let mut added=BTreeSet::new();let mut removed=Vec::new();
         let mut cut=if let Some(c)=self.cuts.get(&id){w.copied_terms+=c.terms.len();c.clone()}else{
             let needed=self.roots.len()-1;
             if budget<needed||other+needed>self.term_limit{return Err("scene complete roots budget")}
             let mut terms=BTreeMap::new();let mut total=zero();
             for &j in &self.roots{if self.nodes[j].surface!=r.surface{
-                let t=self.term(id,j,&mut w)?;total=total.add(t.contribution)?;terms.insert(j,t);
+                let t=self.term(id,j,&mut w)?;total=total.add(t.contribution)?;terms.insert(j,t);added.insert(j);
             }}
-            SceneCut{terms,total,best:total,generation:self.generation}
+            SceneCut{terms,total,best:total,generation:self.generation,can_open:false}
         };
         // Dirty geometry must be refreshed as a complete cut before
         // its total is usable. Insufficient budget retains the current
@@ -741,19 +792,36 @@ impl OrientedSceneResident {
         else{cut.best=cut.total;cut.generation=self.generation;}
         let material=self.surfaces[r.surface];
         let mut bound=meet(r.field,material.emission.add(material.reflectance.mul(cut.best)?)?)?;
+        // Source topology and term widths are frozen during this row.
+        // Build one ordered queue, then update only opened children.
+        let mut queue=BTreeSet::new();
+        w.priority_scan_terms+=cut.terms.len();
+        for (&j,t) in &cut.terms{
+            if self.nodes[j].children.is_some(){queue.insert((width(t.contribution),j));}
+        }
         while width(bound)>tolerance&&w.acquired+2<=budget&&other+cut.terms.len()<self.term_limit{
-            w.priority_scan_terms+=cut.terms.len();
-            let choice=cut.terms.iter().filter(|(j,_)|self.nodes[**j].children.is_some())
-                .max_by_key(|(_,t)|width(t.contribution)).map(|(&j,t)|(j,*t));
-            let Some((j,t))=choice else{break};
+            let Some((_,j))=queue.pop_last() else{break};
+            w.priority_pops+=1;
+            let t=cut.terms[&j];
             let [a,b]=self.nodes[j].children.ok_or("scene source topology")?;
             let l=self.term(id,a,&mut w)?;let h=self.term(id,b,&mut w)?;
             cut.total=endpoint_replace(cut.total,t.contribution,l.contribution.add(h.contribution)?)?;
             cut.terms.remove(&j);cut.terms.insert(a,l);cut.terms.insert(b,h);
+            // Cancel transient links if a newly opened child is opened again.
+            if !added.remove(&j){removed.push(j);}
+            added.extend([a,b]);
+            for (k,t) in [(a,l),(b,h)]{
+                if self.nodes[k].children.is_some(){queue.insert((width(t.contribution),k));}
+            }
             cut.best=meet(cut.best,cut.total)?;w.opened+=1;
             bound=meet(bound,material.emission.add(material.reflectance.mul(cut.best)?)?)?;
         }
-        w.field_writes+=self.publish_field(id,bound)?;
+        cut.can_open=!queue.is_empty();
+        let (writes,notices)=self.publish_field(id,bound)?;
+        w.field_writes+=writes;w.reverse_notifications+=notices;
+        for j in removed{self.remove_link(j,id);w.reverse_links_removed+=1;}
+        for j in added{self.add_link(j,id);w.reverse_links_added+=1;}
+        self.pending.remove(&id);
         self.cuts.insert(id,cut);Ok((bound,w))
     }
 
@@ -990,7 +1058,7 @@ impl OrientedSceneResident {
             field=meet(field,material.emission.add(material.reflectance.mul(incoming)?)?)?;
         }
         let active_cells=cut.cells.len();
-        let field_writes=self.publish_field(id,field)?;self.angular.insert(id,cut);
+        let (field_writes,_)=self.publish_field(id,field)?;self.angular.insert(id,cut);
         Ok(AngularReceipt{acquired,active_cells,unresolved_mass:unknown,incoming,field,
             hit_tests,term_evaluations,priority_entries,domain_nodes,copied_cells,cut_inventory_scans,field_writes})
     }
@@ -1027,9 +1095,10 @@ impl OrientedSceneResident {
         }}
         let mut defect=vec![zero();materials.len()];
         defect[surface]=emission.sub(old.emission)?.add(reflectance.sub(old.reflectance)?.mul(incoming)?)?;
+        let epoch=self.field_epoch.checked_add(1).ok_or("scene field epoch")?;
         let fields=self.transport_fields(&materials,&cert,&defect)?;
         for (n,f) in self.nodes.iter_mut().zip(fields){n.field=f;}
-        self.surfaces=materials;self.certificate=cert;self.generation=generation;Ok(())
+        self.surfaces=materials;self.certificate=cert;self.generation=generation;self.field_epoch=epoch;Ok(())
     }
 
     /// Replace, remove, or append one explicit opaque blocker. Reopen
@@ -1090,6 +1159,7 @@ impl OrientedSceneResident {
         let cert=Self::prior(&self.surfaces,&root_mass,self.first_hit)?;
         work.certificate_entries=cert.entries;
         let generation=self.generation.checked_add(1).ok_or("scene generation")?;
+        let epoch=self.field_epoch.checked_add(1).ok_or("scene field epoch")?;
         let fields=self.transport_fields(&self.surfaces,&cert,&defect)?;
         work.transported_nodes=fields.len();
         // Stage the complete dirty set; do not change live state on a
@@ -1115,7 +1185,7 @@ impl OrientedSceneResident {
         self.blockers=blockers;self.regions=regions;self.root_mass=root_mass;
         work.angular_cells_discarded=self.angular.values().map(|c|c.cells.len()).sum();
         self.angular.clear();
-        self.certificate=cert;self.generation=generation;Ok(work)
+        self.certificate=cert;self.generation=generation;self.field_epoch=epoch;Ok(work)
     }
 }
 #[cfg(test)]
