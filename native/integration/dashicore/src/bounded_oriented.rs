@@ -148,10 +148,104 @@ fn oriented_segment(r:Vector,s:Vector,p:&OrientedPatch)->R<Visibility>{
     let [al,ah]=a.endpoints();let [bl,bh]=b.endpoints();
     if (al>0&&bl>0)||(ah<0&&bh<0){return Ok(Visibility::Clear)}
     if !((ah<0&&bl>0)||(bh<0&&al>0)){return Ok(Visibility::Unresolved)}
-    let t=a.quotient(a.sub(b)?)?;
+    let t=signed_quotient(a,a.sub(b)?)?;
     let x=add(r,scale(sub(s,r)?,unit(t)?)?)?;
     let uv=patch_coordinates(p,x)?;
     Ok(if outside(uv){Visibility::Clear}else if inside(uv){Visibility::Blocked}else{Visibility::Unresolved})
+}
+
+
+fn signed_quotient(a:I,b:I)->R<I>{
+    let [l,h]=b.endpoints();
+    if l>0{a.quotient(b)}else if h<0{a.neg()?.quotient(b.neg()?)}
+    else{Err("oriented ambiguous denominator")}
+}
+#[derive(Clone,Copy,Debug)]
+pub enum FirstHit{
+    Surface{index:usize,domain:Domain},Absorbed,Escape,Unresolved
+}
+#[derive(Clone,Copy,Debug)]
+enum RayCandidate{Miss,Maybe,Hit{time:I,domain:Domain,front:bool}}
+fn ray_candidate(origin:Vector,ray:Vector,p:&OrientedPatch)->R<RayCandidate>{
+    let numerator=dot(p.normal,sub(integer(p.origin),origin)?)?;
+    let denominator=dot(p.normal,ray)?;
+    let [l,h]=denominator.endpoints();
+    if l<=0&&h>=0{
+        if l==0&&h==0{
+            let [a,b]=numerator.endpoints();
+            if a>0||b<0{return Ok(RayCandidate::Miss)}
+        }
+        return Ok(RayCandidate::Maybe)
+    }
+    let time=signed_quotient(numerator,denominator)?;
+    let [a,b]=time.endpoints();
+    if b<=0{return Ok(RayCandidate::Miss)}
+    if a<=0{return Ok(RayCandidate::Maybe)}
+    let domain=patch_coordinates(p,add(origin,scale(ray,time)?)?)?;
+    if outside(domain){return Ok(RayCandidate::Miss)}
+    if !inside(domain){return Ok(RayCandidate::Maybe)}
+    Ok(RayCandidate::Hit{time,domain,front:h<0})
+}
+fn blocker_patch(b:Surface)->R<OrientedPatch>{
+    let a=(b.axis+1)%3;let c=(b.axis+2)%3;
+    let mut u=[0;3];let mut v=[0;3];
+    u[a]=b.bounds.hi[a]-b.bounds.lo[a];v[c]=b.bounds.hi[c]-b.bounds.lo[c];
+    OrientedPatch::new(b.bounds.lo,u,v)
+}
+fn nearest_hit(surfaces:&[OrientedSurface],blockers:&[Surface],
+    exclude:Option<usize>,origin:Vector,ray:Vector)->R<FirstHit>{
+    let mut hits=Vec::new();
+    for (i,s) in surfaces.iter().enumerate(){
+        if Some(i)==exclude{continue}
+        match ray_candidate(origin,ray,&s.patch)?{
+            RayCandidate::Miss=>(),
+            RayCandidate::Maybe=>return Ok(FirstHit::Unresolved),
+            RayCandidate::Hit{time,domain,front}=>hits.push((time,
+                if front{FirstHit::Surface{index:i,domain}}else{FirstHit::Absorbed})),
+        }
+    }
+    for &b in blockers{
+        match ray_candidate(origin,ray,&blocker_patch(b)?)?{
+            RayCandidate::Miss=>(),
+            RayCandidate::Maybe=>return Ok(FirstHit::Unresolved),
+            RayCandidate::Hit{time,..}=>hits.push((time,FirstHit::Absorbed)),
+        }
+    }
+    if hits.is_empty(){return Ok(FirstHit::Escape)}
+    let k=(0..hits.len()).min_by_key(|&i|hits[i].0.endpoints()[1]).expect("nonempty hits");
+    let hi=hits[k].0.endpoints()[1];
+    if (0..hits.len()).any(|i|i!=k&&hits[i].0.endpoints()[0]<=hi){
+        return Ok(FirstHit::Unresolved)
+    }
+    Ok(hits[k].1)
+}
+/// Five cube faces cover the open outward hemisphere up to
+/// measure-zero seams. Each chart uses an unnormalized direction
+/// (x,y,z) in the receiver's orthonormal frame, z>=0.
+/// Cosine-weighted solid-angle Jacobian is z/(pi |d|^4).
+#[derive(Clone,Copy,Debug)]
+struct AngularCell{face:usize,uv:Domain,mass:I,hit:FirstHit}
+#[derive(Clone,Debug)]
+struct AngularCut{cells:Vec<AngularCell>}
+#[derive(Clone,Copy,Debug)]
+pub struct AngularReceipt{pub acquired:usize,pub active_cells:usize,
+    pub unresolved_mass:I,pub incoming:I,pub field:I}
+fn angular_cell(surfaces:&[OrientedSurface],blockers:&[Surface],receiver:usize,
+    origin:Vector,face:usize,uv:Domain)->R<AngularCell>{
+    let [a,b]=uv;
+    let minus=I::exact(-SCALE);
+    let d=match face{
+        0=>[a,b,one()],1=>[one(),a,b],2=>[minus,a,b],
+        3=>[a,one(),b],4=>[a,minus,b],_=>return Err("angular face")};
+    let p=&surfaces[receiver].patch;
+    let u=direction(raw(p.u))?;let v=direction(raw(p.v))?;
+    let ray=add(add(scale(u,d[0])?,scale(v,d[1])?)?,scale(p.normal,d[2])?)?;
+    let pi=I::new(3454217652357,3454217652358)?;
+    let norm2=d[0].square()?.add(d[1].square()?)?.add(d[2].square()?)?;
+    let area=I::exact(width(a)).mul(I::exact(width(b)))?;
+    let mass=unit(area.mul(d[2])?.quotient(pi.mul(norm2.square()?)?)?)?;
+    let hit=nearest_hit(surfaces,blockers,Some(receiver),origin,ray)?;
+    Ok(AngularCell{face,uv,mass,hit})
 }
 
 fn width(x:I)->i128{let [l,h]=x.endpoints();h-l}
@@ -397,7 +491,7 @@ struct SceneCertificate{q:I,weights:Vec<I>,row_upper:Vec<I>,caps:Vec<I>,matrix:V
 pub struct OrientedSceneResident {
     blockers:Vec<Surface>, first_hit:bool, surfaces:Vec<OrientedSurface>, regions:BTreeMap<(usize,usize),OrientedRegion>,
     root_mass:BTreeMap<(usize,usize),I>, nodes:Vec<FieldNode>,
-    roots:Vec<usize>, cuts:BTreeMap<usize,SceneCut>, certificate:SceneCertificate,
+    roots:Vec<usize>, cuts:BTreeMap<usize,SceneCut>, angular:BTreeMap<usize,AngularCut>, certificate:SceneCertificate,
     generation:u64, node_limit:usize, term_limit:usize, sweep_cursor:usize,
 }
 fn field_hull(a:I,b:I)->R<I>{
@@ -516,7 +610,7 @@ impl OrientedSceneResident {
             field:I::new(s.emission.endpoints()[0],certificate.caps[surface].endpoints()[1])?
         })).collect::<R<Vec<_>>>()?;
         let roots=(0..surfaces.len()).collect();
-        Ok(Self{blockers,first_hit,surfaces,regions,root_mass,nodes,roots,cuts:BTreeMap::new(),
+        Ok(Self{blockers,first_hit,surfaces,regions,root_mass,nodes,roots,cuts:BTreeMap::new(),angular:BTreeMap::new(),
             certificate,generation:0,node_limit,term_limit,sweep_cursor:0})
     }
     pub fn roots(&self)->&[usize]{&self.roots}
@@ -563,7 +657,7 @@ impl OrientedSceneResident {
         for domain in [a,b]{self.nodes.push(FieldNode{
             surface:p.surface,domain,parent:Some(id),children:None,field:p.field});}
         self.nodes[id].children=Some(children);
-        self.cuts.remove(&id);Ok(children)
+        self.cuts.remove(&id);self.angular.remove(&id);Ok(children)
     }
     /// Resume the receiver's complete forest cut. Budget counts newly
     /// acquired terms (including root terms on a cold row); refreshes
@@ -734,6 +828,102 @@ impl OrientedSceneResident {
         Ok((z,hint,w,more))
     }
 
+
+    /// Common first-hit observer for opaque camera rays. The caller
+    /// supplies a physical origin and nonzero ray (not necessarily
+    /// unit length). Unresolved ordering is never rendered as a hit.
+    pub fn first_hit_ray(&self,origin:Vector,ray:Vector)->R<FirstHit>{
+        if !self.first_hit||ray.iter().all(|v|{let [l,h]=v.endpoints();l<=0&&h>=0}){
+            return Err("scene first-hit ray")
+        }
+        nearest_hit(&self.surfaces,&self.blockers,None,origin,ray)
+    }
+    /// Complete normalized receiver-domain observation; hull all
+    /// intersecting leaf bounds. Useful when a ray hit is an interval.
+    pub fn observe_domain(&self,surface:usize,domain:Domain)->R<I>{
+        if !valid_domain(domain){return Err("scene receiver domain")}
+        let root=*self.roots.get(surface).ok_or("scene surface")?;
+        let mut stack=vec![root];let mut result:Option<I>=None;
+        while let Some(i)=stack.pop(){
+            let n=self.nodes[i];
+            if !(0..2).all(|a|{
+                let [l,h]=n.domain[a].endpoints();let [x,y]=domain[a].endpoints();
+                l<=y&&x<=h
+            }){continue}
+            if let Some([a,b])=n.children{stack.push(a);stack.push(b);}
+            else{result=Some(match result{None=>n.field,Some(x)=>field_hull(x,n.field)?});}
+        }
+        result.ok_or("scene missing domain")
+    }
+    /// Persistent complete angular cut, independent explicit cell
+    /// acquisition reservation. Unresolved cells contribute [0, mass
+    /// upper * max source field], never zero by omission. First-hit
+    /// exclusivity also caps the COMPLETE integral by max source field.
+    /// Retained geometry survives material edits; blocker changes clear
+    /// these angular cuts (pair cuts still use selective reopening).
+    pub fn angular_probe(&mut self,id:usize,budget:usize,tolerance:i128)->R<AngularReceipt>{
+        let n=*self.nodes.get(id).ok_or("scene angular node")?;
+        if !self.first_hit||n.children.is_some()||budget>8191||tolerance<0{
+            return Err("scene angular budget or model")
+        }
+        let origin=self.surfaces[n.surface].patch.points(n.domain)?;
+        let other=self.angular.values().map(|c|c.cells.len()).sum::<usize>()
+            -self.angular.get(&id).map_or(0,|c|c.cells.len());
+        let mut acquired=0;
+        let mut cut=if let Some(c)=self.angular.get(&id){c.clone()}else{
+            if budget<5||other+5>262144{return Err("scene angular complete faces budget")}
+            let wide=I::new(-SCALE,SCALE)?;let pos=I::new(0,SCALE)?;
+            let mut cells=Vec::new();
+            for face in 0..5{
+                cells.push(angular_cell(&self.surfaces,&self.blockers,n.surface,origin,face,
+                    if face==0{[wide,wide]}else{[wide,pos]})?);
+            }
+            acquired=5;AngularCut{cells}
+        };
+        let integral=|cut:&AngularCut|->R<(I,I)>{
+            let cap=self.roots.iter().enumerate().filter(|(j,_)|*j!=n.surface)
+                .map(|(_,&j)|self.nodes[j].field.endpoints()[1]).max().unwrap_or(0);
+            let mut incoming=zero();let mut unknown=zero();
+            for c in &cut.cells{
+                let z=match c.hit{
+                    FirstHit::Surface{index,domain}=>c.mass.mul(self.observe_domain(index,domain)?)?,
+                    FirstHit::Unresolved=>{
+                        unknown=unknown.add(I::new(0,c.mass.endpoints()[1])?)?;
+                        I::new(0,c.mass.mul(I::exact(cap))?.endpoints()[1])?
+                    },
+                    _=>zero(),
+                };
+                incoming=incoming.add(z)?;
+            }
+            Ok((clip(incoming,0,cap)?,unit(unknown)?))
+        };
+        let (mut incoming,mut unknown)=integral(&cut)?;
+        let material=self.surfaces[n.surface];
+        let mut field=meet(n.field,material.emission.add(material.reflectance.mul(incoming)?)?)?;
+        while width(field)>tolerance&&acquired+2<=budget&&cut.cells.len()<8191&&other+cut.cells.len()<262144{
+            let mut choice=None;let mut score=0;
+            for (i,c) in cut.cells.iter().enumerate(){
+                if split(c.uv)?.is_none(){continue}
+                let v=match c.hit{
+                    FirstHit::Unresolved=>c.mass.endpoints()[1],
+                    FirstHit::Surface{..}=>width(c.mass),
+                    _=>0,
+                };
+                if v>score{score=v;choice=Some(i);}
+            }
+            let Some(k)=choice else{break};
+            let c=cut.cells[k];let [a,b]=split(c.uv)?.ok_or("angular split")?;
+            let l=angular_cell(&self.surfaces,&self.blockers,n.surface,origin,c.face,a)?;
+            let r=angular_cell(&self.surfaces,&self.blockers,n.surface,origin,c.face,b)?;
+            cut.cells[k]=l;cut.cells.push(r);acquired+=2;
+            let (next,u)=integral(&cut)?;incoming=meet(incoming,next)?;unknown=u;
+            field=meet(field,material.emission.add(material.reflectance.mul(incoming)?)?)?;
+        }
+        let active_cells=cut.cells.len();
+        self.publish_field(id,field)?;self.angular.insert(id,cut);
+        Ok(AngularReceipt{acquired,active_cells,unresolved_mass:unknown,incoming,field})
+    }
+
     /// Observe a normalized exact chart point. Boundary points take
     /// the hull over all containing leaves, not an arbitrary side.
     pub fn observe(&self,surface:usize,point:Domain)->R<I>{
@@ -847,6 +1037,7 @@ impl OrientedSceneResident {
         }
         for (n,f) in self.nodes.iter_mut().zip(fields){n.field=f;}
         self.blockers=blockers;self.regions=regions;self.root_mass=root_mass;
+        self.angular.clear();
         self.certificate=cert;self.generation=generation;Ok(work)
     }
 }
