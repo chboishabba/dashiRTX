@@ -596,6 +596,9 @@ impl OrientedSceneResident {
             surfaces.len()*(surfaces.len()-1)*blockers.len()>1_000_000||
             surfaces.len()*(surfaces.len()-1)*pair_cells>4_000_000||
             blockers.iter().any(|&b|!valid_blocker(b)){return Err("scene limits")}
+        // Ensure angular and pair consumers admit the same blocker
+        // geometry; do not discover an unsupported chart at render time.
+        if first_hit{for &b in &blockers{blocker_patch(b)?;}}
         let mut regions=BTreeMap::new();let mut root_mass=BTreeMap::new();
         for i in 0..surfaces.len(){for j in 0..surfaces.len(){if i!=j{
             let mut r=OrientedRegion::new(surfaces[i].patch,surfaces[j].patch,blockers.clone())?;
@@ -970,6 +973,7 @@ impl OrientedSceneResident {
         if slot>self.blockers.len()||(slot==self.blockers.len()&&replacement.is_none())||
             replacement.is_some_and(|b|!valid_blocker(b))||pair_cells==0||pair_cells>4095||
             self.regions.len()*pair_cells>4_000_000{return Err("scene blocker revision")}
+        if self.first_hit{if let Some(b)=replacement{blocker_patch(b)?;}}
         let old=self.blockers.get(slot).copied();
         let mut blockers=self.blockers.clone();
         match replacement{
@@ -1044,6 +1048,37 @@ impl OrientedSceneResident {
 #[cfg(test)]
 mod scene_tests{
     use super::*;
+    #[test]fn first_hit_backface_occludes_far_emitter_and_angular_cut_retains(){
+        let receiver=OrientedPatch::new([0,0,0],[2,0,0],[0,2,0]).unwrap();
+        let near=OrientedPatch::new([-2,-2,2],[8,0,0],[0,8,0]).unwrap();
+        let far=OrientedPatch::new([0,2,4],[2,0,0],[0,-2,0]).unwrap();
+        let p=[receiver,near,far];
+        let surfaces=p.into_iter().enumerate().map(|(i,patch)|OrientedSurface{
+            patch,emission:if i==2{one()}else{zero()},
+            reflectance:I::ratio(1,2).unwrap()}).collect();
+        let mut scene=OrientedSceneResident::new_first_hit(surfaces,vec![],7,64,128).unwrap();
+        let hit=scene.first_hit_ray([one(),one(),zero()],[zero(),zero(),one()]).unwrap();
+        assert!(matches!(hit,FirstHit::Absorbed));
+        let hidden=scene.regions[&(0,2)].acquire([I::ratio(1,2).unwrap();2],0,1).unwrap();
+        assert_eq!(hidden.mass,zero());
+        let a=scene.angular_probe(0,5,0).unwrap();
+        let b=scene.angular_probe(0,8,0).unwrap();
+        assert!(b.acquired<=8&&b.active_cells>=a.active_cells);
+        assert!(b.field.endpoints()[0]>=a.field.endpoints()[0]);
+        assert!(b.field.endpoints()[1]<=a.field.endpoints()[1]);
+        assert_eq!(scene.angular_probe(0,0,0).unwrap().acquired,0);
+        scene.edit_material(2,zero(),I::ratio(1,2).unwrap()).unwrap();
+        assert_eq!(scene.angular_probe(0,0,0).unwrap().acquired,0);
+    }
+    #[test]fn closed_opaque_joint_cap_is_not_legacy_pair_sum(){
+        let p=OrientedPatch::new([0,0,0],[2,0,0],[0,2,0]).unwrap();
+        let surfaces=[OrientedSurface{patch:p,emission:one(),reflectance:I::ratio(3,4).unwrap()};3];
+        let mut m=BTreeMap::new();
+        for i in 0..3{for j in 0..3{if i!=j{m.insert((i,j),one());}}}
+        assert!(OrientedSceneResident::prior(&surfaces,&m,false).is_err());
+        let c=OrientedSceneResident::prior(&surfaces,&m,true).unwrap();
+        assert_eq!(c.weights,vec![one();3]);assert_eq!(c.q.endpoints()[1],3*SCALE/4);
+    }
     #[test]fn blocker_revision_reopens_only_intersecting_terms(){
         use dashi_rtx::optical_chart::Box3;
         let patches=[
