@@ -36,10 +36,11 @@ fn build(tree:&mut Vec<Demand>,items:&mut [(usize,Rect)],w:&mut BatchWork,budget
     let (children,index)=if items.len()==1{(None,Some(items[0].0))}
     else{
         let k=(h[1][1]-h[1][0]>h[0][1]-h[0][0]) as usize;
-        items.sort_unstable_by(|a,b|{w.sort_comparisons+=1;
+        let mid=items.len()/2;
+        items.select_nth_unstable_by(mid,|a,b|{w.sort_comparisons+=1;
             (a.1[k][0]+a.1[k][1],a.0).cmp(&(b.1[k][0]+b.1[k][1],b.0))});
         if w.build_visits+w.sort_comparisons>budget{return Err("batch demand sort budget")}
-        let mid=items.len()/2;let (a,b)=items.split_at_mut(mid);
+        let (a,b)=items.split_at_mut(mid);
         (Some([build(tree,a,w,budget)?,build(tree,b,w,budget)?]),None)
     };
     let id=tree.len();tree.push(Demand{hull:h,common:c,children,index,count:items.len()});
@@ -166,5 +167,114 @@ mod tests{
         }
         assert_eq!(old,truth);
         d.advance(0.,0).unwrap();assert!(p.snapshot(&d).is_err());
+    }
+}
+
+
+/// Regular translated detector lattices: use source hulls to locate
+/// actual selected demand keys directly, without building/sorting a
+/// second hierarchy or enumerating absent cells. One group per
+/// distinct lattice residue; footprint width and height both pitch.
+#[derive(Clone,Debug,Default)]
+pub struct LatticeWork{
+    pub index_links:usize,pub groups:usize,pub source_nodes:usize,
+    pub row_visits:usize,pub key_visits:usize,pub accepted:usize,
+    pub leaf_pairs:usize,pub optical:PlaneWork,
+}
+impl LatticeWork{
+    pub fn steps(&self)->usize{self.source_nodes+self.row_visits+self.key_visits+
+        self.optical.root_guards+self.optical.clip_steps+self.optical.subdivision_nodes}
+}
+impl PlaneDetector{
+    pub fn observe_lattice(&self,keys:&[[i128;2]],pitch:i128,budget:usize)->R<(Vec<Flux>,LatticeWork)>{
+        use std::collections::BTreeMap;
+        if pitch<=0||pitch>1_000_000_000_000||keys.len()>1_000_000||keys.len()>budget{
+            return Err("lattice demand range")
+        }
+        type Rows=BTreeMap<i128,BTreeMap<i128,usize>>;
+        let mut groups=BTreeMap::<[i128;2],Rows>::new();
+        let mut w=LatticeWork::default();
+        for (i,&k) in keys.iter().enumerate(){
+            if k.iter().any(|&v|v.abs_diff(0)>1_000_000_000_000||
+                (v+pitch).abs_diff(0)>1_000_000_000_000){return Err("lattice footprint extent")}
+            let r=k.map(|v|v.rem_euclid(pitch));
+            let [x,y]=k.map(|v|v.div_euclid(pitch));
+            if groups.entry(r).or_default().entry(y).or_default().insert(x,i).is_some(){
+                return Err("duplicate lattice footprint")
+            }
+            w.index_links+=1;
+        }
+        w.groups=groups.len();
+        let mut out=vec![[0u128;2];keys.len()];
+        let scale=1u128<<(2*self.depth);
+        let p=pitch*self.projection_scale;
+        for (r,rows) in groups{
+            let r=r.map(|v|v*self.projection_scale);
+            let rect=|x:i128,y:i128|[[r[0]+p*x,r[0]+p*(x+1)],[r[1]+p*y,r[1]+p*(y+1)]];
+            let mut stack=vec![self.regions.root];
+            while let Some(id)=stack.pop(){
+                w.source_nodes+=1;if w.steps()>budget{return Err("lattice node budget")}
+                let node=&self.regions.nodes[id];let s=node.sum;
+                let [x0,y0]=std::array::from_fn(|k|(s.lo[k]-r[k]).div_euclid(p));
+                let [x1,y1]=std::array::from_fn(|k|(s.hi[k]-r[k]).div_euclid(p));
+                // A complete source region inside one half-open pixel
+                // can settle its exact summed interval. Every other
+                // footprint in the same lattice is disjoint.
+                if x0==x1&&y0==y1{
+                    w.key_visits+=1;if w.steps()>budget{return Err("lattice key budget")}
+                    let Some(&i)=rows.get(&y0).and_then(|m|m.get(&x0))else{continue};
+                    if s.inside(rect(x0,y0)){
+                        w.accepted+=1;
+                        for k in 0..2{out[i][k]+=scale*s.t[k];}continue
+                    }
+                }
+                if let Some(cell)=node.cell{
+                    for (&y,row) in rows.range(y0..=y1){
+                        w.row_visits+=1;if w.steps()>budget{return Err("lattice row budget")}
+                        for (&x,&i) in row.range(x0..=x1){
+                            w.key_visits+=1;w.leaf_pairs+=1;
+                            let left=budget.checked_sub(w.source_nodes+w.row_visits+w.key_visits)
+                                .ok_or("lattice integration budget")?;
+                            for j in [2*cell,2*cell+1]{
+                                w.optical.facets+=1;
+                                let v=self.integrate(self.facets[j],rect(x,y),&mut w.optical,left)?;
+                                for k in 0..2{out[i][k]+=v[k];}
+                            }
+                        }
+                    }
+                }else{
+                    // Existence only at coarse levels: do not enumerate
+                    // every candidate key until the physical leaf.
+                    let mut any=false;
+                    for (_,row) in rows.range(y0..=y1){
+                        w.row_visits+=1;w.key_visits+=1;
+                        if w.steps()>budget{return Err("lattice existence budget")}
+                        if row.range(x0..=x1).next().is_some(){any=true;break}
+                    }
+                    if any{stack.extend(node.children.iter().copied());}
+                }
+            }
+        }
+        Ok((out,w))
+    }
+}
+#[cfg(test)]
+mod lattice_tests{
+    use super::*;
+    use crate::coarse_flow::{DispersiveSurface,SurfaceMode};
+    #[test]fn lattice_matches_scalar_on_sparse_translated_keys(){
+        let s=DispersiveSurface::new(9,2000,800000,1e-6,9.81,0.000072,
+            vec![SurfaceMode{k:[1,0],amplitude:0.0001,phase:0.0}]).unwrap();
+        let (d,_)=PlaneDetector::new_selected_precise(s,0.,3,4,8,100000,64).unwrap();
+        let mut keys=vec![];
+        for y in -3..12{for x in -3..12{
+            if (x+y)%3!=0{keys.push([x*2000,y*2000]);}
+            if (x-y)%5==0{keys.push([x*2000+333,y*2000+777]);}
+        }}
+        let (v,_)=d.observe_lattice(&keys,2000,1000000).unwrap();
+        for (k,a) in keys.iter().zip(v){
+            assert_eq!(a,d.observe_rect([[k[0],k[0]+2000],[k[1],k[1]+2000]],100000).unwrap().0);
+        }
+        assert!(d.observe_lattice(&[[0,0],[0,0]],2000,100).is_err());
     }
 }
