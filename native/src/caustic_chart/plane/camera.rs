@@ -22,6 +22,7 @@ pub struct CameraWork{
     pub region_visits:usize,pub clip_steps:usize,pub root_guards:usize,
     pub subdivision_nodes:usize,pub queried_demands:usize,pub colour_pixels:usize,
     pub frame_writes:usize,pub primary_ray_tests:u64,
+    pub primary_pixel_writes:u64,pub transported_pixels:u64,
 }
 impl CameraWork{
     fn query_steps(&self)->usize{
@@ -220,7 +221,7 @@ impl CausticCamera{
         for i in 0..layout.rows.len(){codes.push(shade(&layout,i,|k|flux[&k],&spectrum,dx,den)?);}
         w.colour_pixels=codes.len();
         let (mut frame,primary)=Frame::new(c,receiver(z)?)?;
-        w.primary_ray_tests=primary.ray_tests;
+        w.primary_ray_tests=primary.ray_tests;w.primary_pixel_writes=primary.pixel_writes;
         if frame.pixels.iter().any(|p|p.is_none()){return Err("camera primary receiver missing")}
         let admission=codes.iter().map(Option::is_some).collect();
         for (p,v) in frame.pixels.iter_mut().zip(codes){p.as_mut().unwrap().rgb=v.unwrap_or([255,0,255]);}
@@ -243,7 +244,7 @@ impl CausticCamera{
             p.rgb=rgb;self.admission[i]=admitted;w.frame_writes+=1;
             let x=i%width;let y=i/width;
             if let Some(last)=self.frame.delta.patches.last_mut(){
-                if last.y0==y&&last.x1==x{last.x1+=1;continue}
+                if last.y0==y&&last.y1==y+1&&last.x1==x{last.x1+=1;continue}
             }
             self.frame.delta.patches.push(Rect{x0:x,x1:x+1,y0:y,y1:y+1});
         }
@@ -253,7 +254,7 @@ impl CausticCamera{
     /// ahead a checkpoint is required. No partial consumer publication.
     pub fn sync(&mut self,d:&PlaneDetector,budget:usize)->R<CameraWork>{
         let p=d.last.as_ref().ok_or("camera source patch absent")?;
-        if d.owner!=self.source||p.parent!=self.generation||
+        if d.owner!=self.source||p.owner!=d.owner||p.parent!=self.generation||
             self.generation.checked_add(1)!=Some(p.generation)||p.generation!=d.generation{
             return Err("camera source checkpoint required")
         }
@@ -278,6 +279,55 @@ impl CausticCamera{
         w.colour_pixels=codes.len();
         for (k,v) in staged{self.flux.insert(k,v);}
         self.publish(codes,next,&mut w);self.generation=d.generation;Ok(w)
+    }
+    /// Move the primary camera through its original Frame owner.
+    /// Reuse optical rectangles only when the pitch also agrees.
+    /// The exact principal-point shift transports old RGB and the
+    /// admission sideband; all other camera changes use Frame's
+    /// complete geometry path. Layout and colour staging remain dense.
+    pub fn recamera(&mut self,d:&PlaneDetector,c:Camera,budget:usize)->R<CameraWork>{
+        if d.owner!=self.source||d.generation!=self.generation{return Err("camera source not synchronized")}
+        if c.width!=self.frame.camera.width||c.height!=self.frame.camera.height{
+            return Err("camera extent change requires checkpoint")
+        }
+        let next=self.frame.delta.seq.checked_add(1).ok_or("camera sequence")?;
+        let mut w=CameraWork::default();
+        if c==self.frame.camera{self.publish(vec![],next,&mut w);return Ok(w)}
+        let layout=Layout::new(c,self.z,&self.lens,budget,&mut w)?;
+        let mut flux=BTreeMap::new();
+        for &k in layout.reverse.keys(){
+            let retained=if layout.pitch==self.layout.pitch{self.flux.get(&k).copied()}else{None};
+            let v=if let Some(v)=retained{w.demand_reuses+=1;v}
+                else{acquire(d,&layout,k,budget,&mut w)?};
+            flux.insert(k,v);
+        }
+        let mut codes=Vec::new();
+        for i in 0..layout.rows.len(){
+            codes.push(shade(&layout,i,|k|flux[&k],&self.spectrum,self.dx,self.den)?);
+        }
+        w.colour_pixels=codes.len();
+        // All fallible optical work is staged. Frame::update performs
+        // the authoritative geometry/shift and owns the next sequence.
+        let primary=self.frame.update(c,receiver(self.z)?)?;
+        w.primary_ray_tests=primary.ray_tests;w.primary_pixel_writes=primary.pixel_writes;
+        w.transported_pixels=primary.transported_pixels;
+        let overlap=self.frame.delta.shift.map(|(dx,dy)|
+            crate::shift_overlap(&mut self.admission,c.width,c.height,dx,dy)
+                .expect("producer admitted frame shift"));
+        for (i,code) in codes.into_iter().enumerate(){
+            let rgb=code.unwrap_or([255,0,255]);let admitted=code.is_some();
+            let p=self.frame.pixels[i].as_mut().expect("fixed receiver plane");
+            if p.rgb==rgb&&self.admission[i]==admitted{continue}
+            p.rgb=rgb;self.admission[i]=admitted;w.frame_writes+=1;
+            let x=i%c.width;let y=i/c.width;
+            // Full geometry update already owns its complete patch.
+            // With a shift, only changed overlap pixels require an
+            // additional disjoint replacement (normally none).
+            if overlap.is_some_and(|r|r.x0<=x&&x<r.x1&&r.y0<=y&&y<r.y1){
+                self.frame.delta.patches.push(Rect{x0:x,x1:x+1,y0:y,y1:y+1});
+            }
+        }
+        self.layout=layout;self.flux=flux;Ok(w)
     }
     /// Rack focus / aperture-only change. Reuse identical footprint
     /// keys at the same source generation, stage the new incidence
@@ -314,6 +364,10 @@ impl CausticView{
     pub fn apply(&mut self,c:&CausticCamera)->R<u64>{
         let count=self.view.apply(c.frame())?;
         let w=c.frame.camera.width;
+        if let Some((dx,dy))=c.frame.delta.shift{
+            crate::shift_overlap(&mut self.admission,w,c.frame.camera.height,dx,dy)
+                .expect("producer admitted admission shift");
+        }
         for r in &c.frame.delta.patches{for y in r.y0..r.y1{
             let a=y*w+r.x0;let b=y*w+r.x1;
             self.admission[a..b].copy_from_slice(&c.admission[a..b]);
@@ -342,6 +396,12 @@ mod tests{
         f.relens(&d,moved.clone(),1000000).unwrap();v.apply(&f).unwrap();
         let (cold,_)=CausticCamera::new(&d,c,20000,moved.clone(),spec(),1000000).unwrap();
         assert_eq!(v.pixels(),cold.frame().pixels());assert_eq!(v.admission(),cold.admission());
+        let shifted=Camera{cx:c.cx+1,..c};
+        let w=f.recamera(&d,shifted,1000000).unwrap();assert!(w.demand_reuses>0);
+        assert_eq!(w.transported_pixels,30);v.apply(&f).unwrap();
+        let (cold,_)=CausticCamera::new(&d,shifted,20000,moved.clone(),spec(),1000000).unwrap();
+        assert_eq!(v.pixels(),cold.frame().pixels());assert_eq!(v.admission(),cold.admission());
+        let w=f.recamera(&d,c,1000000).unwrap();assert!(w.demand_reuses>0);v.apply(&f).unwrap();
         d.advance(0.01,1000000).unwrap();
         assert!(f.sync(&d,0).is_err());assert_eq!(f.source_generation(),0);
         let work=f.sync(&d,1000000).unwrap();assert_eq!(v.apply(&f).unwrap(),work.frame_writes as u64);
