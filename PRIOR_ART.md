@@ -361,3 +361,18 @@ and revision-bound conditional smooth residual; no donor code
 copied. Full analytic, arithmetic and performance boundaries in
 [controlling roadmap](RTX_P0_ROADMAP.md). Previous optical/fluid
 paper attribution unchanged.
+
+
+### Camera aperture, shared demand and spectral admission
+
+Classical ideal thin-lens camera: Matt Pharr, Wenzel Jakob and
+Greg Humphreys, Physically Based Rendering, 4th ed.,
+https://www.pbr-book.org/4ed/Cameras_and_Film/Projective_Camera_Models .
+CIE 018:2019 Table 6, DOI https://doi.org/10.25039/CIE.DS.xvudnb9b,
+existing bundled table attribution and licensing retained.
+Range union, weighted averaging, positive spectral linearity
+and subunit arithmetic are classical. Local integration:
+source-owned footprint reuse, old/new support union and original
+resident Frame/CIE revision, conditional smooth admission.
+No donor code copied; no full physical or performance claim.
+See [roadmap](RTX_P0_ROADMAP.md) for tests and exact scope.
