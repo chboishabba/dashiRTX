@@ -153,20 +153,35 @@ impl HeightRayDelta{
         if edges.len()<2||edges.len()>1_000_001||edges.windows(2).any(|p|p[0]>=p[1]){
             return Err("height detector partition")
         }
-        Ok((self.affected_validated(edges),edges.len()-1))
+        Ok((self.affected_validated(edges,edges.len()-1)?,edges.len()-1))
     }
-    fn affected_validated(&self,edges:&[i128])->Vec<usize>{
-        let mut out=std::collections::BTreeSet::new();
+    fn affected_validated(&self,edges:&[i128],budget:usize)->R<Vec<usize>>{
+        let mut ranges=Vec::new();
         for &(a,b,w) in &self.changed{
             if w==0{continue}
             for p in [a,b]{
                 let lo=p[0].min(p[1]);let hi=p[0].max(p[1]);
                 let start=edges.partition_point(|&v|v<=lo).saturating_sub(1);
                 let end=edges.partition_point(|&v|v<=hi).min(edges.len()-1);
-                for j in start..end{out.insert(j);}
+                if start<end{ranges.push((start,end))}
             }
         }
-        out.into_iter().collect()
+        // At most eight ranges for one height edit. Count the union
+        // BEFORE materializing it; a rejected wide edit stays bounded.
+        ranges.sort_unstable();
+        let mut merged:Vec<(usize,usize)>=Vec::new();
+        for (a,b) in ranges{
+            if let Some(last)=merged.last_mut(){
+                if a<=last.1{last.1=last.1.max(b);continue}
+            }
+            merged.push((a,b));
+        }
+        let count=merged.iter().try_fold(0usize,|n,(a,b)|
+            n.checked_add(b-a).ok_or("detector support extent"))?;
+        if count>budget{return Err("detector edit budget")}
+        let mut out=Vec::with_capacity(count);
+        for (a,b) in merged{out.extend(a..b)}
+        Ok(out)
     }
     pub fn bin(&self,l:i128,h:i128,scale:u64)->R<([[u128;2];2],HeightRayWork)>{
         HeightRayChart::validate_bin(l,h,scale)?;
@@ -388,8 +403,7 @@ impl HeightDetector{
             else{parent.checked_add(1).ok_or("detector epoch")?};
         let (delta,geometry)=self.chart.edit_height(j,height)?;
         let stage=(||->R<HeightDetectorPatch>{
-            let dirty=delta.affected_validated(&self.edges);
-            if dirty.len()>budget{return Err("detector edit budget")}
+            let dirty=delta.affected_validated(&self.edges,budget)?;
             let mut changes=Vec::new();let mut segment_evaluations=0;
             for &i in &dirty{
                 let ([removed,added],w)=delta.bin(self.edges[i],self.edges[i+1],self.scale)?;
