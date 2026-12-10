@@ -144,6 +144,27 @@ pub struct HeightRayChart {
 #[derive(Clone,Debug,Default)]
 pub struct HeightRayDelta{changed:Vec<([i128;2],[i128;2],u64)>}
 impl HeightRayDelta{
+    /// Old AND new support, including collapsed segments and
+    /// zero-to-nonzero contributions. Edges must be validated once
+    /// by the detector owner; this method checks them each call and
+    /// charges that scan explicitly. Closed upper support is safe
+    /// for noncollapsed segments (may reopen one extra boundary bin).
+    pub fn affected_bins(&self,edges:&[i128])->R<(Vec<usize>,usize)>{
+        if edges.len()<2||edges.len()>1_000_001||edges.windows(2).any(|p|p[0]>=p[1]){
+            return Err("height detector partition")
+        }
+        let mut out=std::collections::BTreeSet::new();
+        for &(a,b,w) in &self.changed{
+            if w==0{continue}
+            for p in [a,b]{
+                let lo=p[0].min(p[1]);let hi=p[0].max(p[1]);
+                let start=edges.partition_point(|&v|v<=lo).saturating_sub(1);
+                let end=edges.partition_point(|&v|v<=hi).min(edges.len()-1);
+                for j in start..end{out.insert(j);}
+            }
+        }
+        Ok((out.into_iter().collect(),edges.len()-1))
+    }
     pub fn bin(&self,l:i128,h:i128,scale:u64)->R<([[u128;2];2],HeightRayWork)>{
         HeightRayChart::validate_bin(l,h,scale)?;
         let mut old=[0,0];let mut new=[0,0];
@@ -159,7 +180,8 @@ impl HeightRayDelta{
 pub struct HeightRayWork{pub nodes:u64,pub segments:u64}
 impl HeightRayChart {
     pub fn new(heights:Vec<i64>,base:i64,gain:i64)->R<Self>{
-        let weights=vec![1;heights.len().saturating_sub(1)];
+        if !(2..=1_000_001).contains(&heights.len()){return Err("height ray extent")}
+        let weights=vec![1;heights.len()-1];
         Self::new_weighted(heights,base,gain,weights)
     }
     /// Segment flux weights, not point intensity. Inspired by Zhou,
