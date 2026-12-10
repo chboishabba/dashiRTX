@@ -59,4 +59,19 @@ Run:
 - `Branch · Engine Sound Simulation Methods.pdf`: additional domain notes (not currently wired to code).
 
 ## Notes
-There is no package/build system yet. Keep new scripts self‑contained, prefer deterministic outputs, and write new figures into `outputs_pda/` or with descriptive filenames in the root.
+The Python experiments remain standalone; the native renderer has its own Cargo package. Keep new scripts self‑contained, prefer deterministic outputs, and write new figures into `outputs_pda/` or with descriptive filenames in the root.
+
+## Native renderer
+The Rust implementation is owned by this repository in [`native/`](native/README.md), independent of SLR. See [`RTX_P0_ROADMAP.md`](RTX_P0_ROADMAP.md) for the controlling geometry-first implementation roadmap and proof links. The native source includes primary visibility, persistent frame deltas, tile incidence, and virtual radix geometry. Native and GPU acceptance are still pending.
+
+```sh
+cargo test --release --manifest-path native/Cargo.toml
+cargo run --release --manifest-path native/Cargo.toml --example acceptance
+cargo run --release --manifest-path native/Cargo.toml --example virtual_acceptance
+```
+
+## Retained transport and causal charts
+Native geometry-gated diffuse site transport, retained lighting, bounded bounce acquisition, and exact balanced-ternary causal residual charts now live in `native/src/transport.rs` and `native/src/charts.rs`. See [transport proof and limitations](native/TRANSPORT_PROOF.md). The native acceptance example is `cargo run --release --manifest-path native/Cargo.toml --example transport_acceptance`. Native compiler and hardware receipts remain outstanding.
+
+## First-principles transport representation
+See [PRIOR_ART.md](PRIOR_ART.md) and the superseding P0 section in [RTX_P0_ROADMAP.md](RTX_P0_ROADMAP.md). Native optical charts and ordered transport algebra are new source-written controls; existing Q16 and codec remain restricted experiments. No native or GPU qualification yet.

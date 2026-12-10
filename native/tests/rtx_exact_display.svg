@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="680" viewBox="0 0 1080 680" role="img" aria-labelledby="title desc">
+  <title id="title">Exact colour admission follows the observer, not interval width</title>
+  <desc id="desc">A magnified sRGB code boundary and a broad clipped interval demonstrate when refinement is necessary. Coherent paths sum before energy and colour admission.</desc>
+  <rect width="1080" height="680" fill="#f7f9fc"/>
+  <g font-family="sans-serif" fill="#172638">
+    <text x="42" y="48" font-size="28" font-weight="bold">Resolve the colour, not every physical detail</text>
+    <text x="42" y="78" font-size="16">Exact rational inputs · Q40 display grid · clipped nearest-code sRGB8</text>
+    <rect x="42" y="110" width="996" height="238" rx="12" fill="white" stroke="#c7d2de"/>
+    <text x="64" y="142" font-size="19" font-weight="bold">1. Near a display boundary, even a tiny interval may be unresolved</text>
+    <rect x="110" y="170" width="430" height="72" fill="#646464"/>
+    <rect x="540" y="170" width="430" height="72" fill="#656565"/>
+    <text x="325" y="201" fill="white" text-anchor="middle" font-size="18">Code 100</text>
+    <text x="755" y="201" fill="white" text-anchor="middle" font-size="18">Code 101</text>
+    <path d="M540 159V275" stroke="#c77a22" stroke-width="3" stroke-dasharray="6 4"/>
+    <path d="M515 250V265M515 258H565M565 250V265" fill="none" stroke="#b45224" stroke-width="3"/>
+    <text x="540" y="292" text-anchor="middle" font-size="15" font-weight="bold">One-grid-unit crossing: unresolved</text>
+    <text x="540" y="320" text-anchor="middle" font-size="14">Cut index 141598356125; linear-light boundary about 0.128783. Width magnified for readability.</text>
+    <rect x="42" y="366" width="996" height="142" rx="12" fill="white" stroke="#c7d2de"/>
+    <text x="64" y="397" font-size="19" font-weight="bold">2. Far from a boundary, a wide interval can already be final</text>
+    <rect x="110" y="420" width="860" height="32" rx="5" fill="#ffffff" stroke="#aab7c6"/>
+    <path d="M110 461V472H970V461" fill="none" stroke="#138272" stroke-width="3"/>
+    <text x="110" y="446" font-size="15" text-anchor="start">1 × white</text>
+    <text x="970" y="446" font-size="15" text-anchor="end">5 × white</text>
+    <text x="540" y="492" text-anchor="middle" font-size="16" font-weight="bold" fill="#176f63">Entire interval clips to code 255 — no additional refinement</text>
+    <rect x="42" y="526" width="996" height="112" rx="12" fill="white" stroke="#c7d2de"/>
+    <text x="64" y="556" font-size="19" font-weight="bold">3. Preserve coherent cancellation before observing colour</text>
+    <text x="84" y="598" font-size="16">Complex paths</text><path d="M220 592H286" stroke="#536d85" stroke-width="2"/><path d="M286 592l-8 -5v10z" fill="#536d85"/>
+    <text x="305" y="598" font-size="16">Sum per mode</text><path d="M429 592H495" stroke="#536d85" stroke-width="2"/><path d="M495 592l-8 -5v10z" fill="#536d85"/>
+    <text x="514" y="598" font-size="16">Bound power</text><path d="M631 592H697" stroke="#536d85" stroke-width="2"/><path d="M697 592l-8 -5v10z" fill="#536d85"/>
+    <text x="716" y="598" font-size="16">Detector + display code</text>
+    <text x="42" y="665" font-size="13" fill="#536d85">Model scope: declared common units, fixed observer and physical revision; no calibrated full-scene renderer or GPU claim.</text>
+  </g>
+</svg>
