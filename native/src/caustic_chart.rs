@@ -32,6 +32,17 @@ impl FoldChart {
         let b=self.prefix(i128::from(right),&mut w);
         Ok((b-a,w))
     }
+    /// If a second map g satisfies |g(s)-f(s)| <= error on the
+    /// SAME finite source measure, erode/dilate the detector bin.
+    /// Unlike point-Jacobian intensity, this remains valid at a fold.
+    pub fn bounded_bin(self,left:i64,right:i64,error:u64)->R<([u64;2],FoldWork)>{
+        if left>=right{return Err("fold detector bin")}
+        let l=i128::from(left);let h=i128::from(right);let e=i128::from(error);
+        let mut w=FoldWork::default();
+        let upper=self.prefix(h+e,&mut w)-self.prefix(l-e,&mut w);
+        let lower=if l+e>=h-e{0}else{self.prefix(h-e,&mut w)-self.prefix(l+e,&mut w)};
+        Ok(([lower,upper],w))
+    }
     /// Sorted contiguous detector bins: reuse adjacent prefix.
     /// Returns signed loss/gain only for changed bin masses. A detector
     /// bin scan is still charged; not a sparse discovery claim.
@@ -93,6 +104,17 @@ mod tests{
         assert_eq!(f.mass(1,2).unwrap().0,2);
         assert_eq!(f.mass(-1,10001).unwrap().0,f.source_count());
         assert_eq!(continuous_bin(0,1,16,1024).unwrap(),[256,256]);
+    }
+    #[test] fn perturbed_map_bound_includes_caustic(){
+        let f=FoldChart::new(50,0).unwrap();
+        for l in -4..200{for error in 0..=4{
+            let ([lo,hi],_)=f.bounded_bin(l,l+5,error).unwrap();
+            let truth=(-50i64..=50).filter(|&x|{
+                let y=x*x+(x.rem_euclid(3)-1)*(error as i64);
+                l<=y&&y<l+5
+            }).count() as u64;
+            assert!(lo<=truth&&truth<=hi);
+        }}
     }
     #[test] fn signed_revision_matches_cold(){
         let a=FoldChart::new(32,0).unwrap();let b=FoldChart::new(32,4).unwrap();
