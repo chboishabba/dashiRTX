@@ -140,3 +140,20 @@ resident rows, fair sweeps and reverse link changes are reported
 separately. Dense PPM materialization remains explicit. See the
 controlling roadmap for nonlocal invalidation, remaining scans
 and matched-fidelity acceptance; native output not yet executed.
+
+
+### Next integration phase
+
+Keep the current pinhole demo as the D0/D1 build and first-image gate.
+The controlling RTX_P0_ROADMAP.md section "Controlling integration
+phase: bidirectional optical fibres and delta rendering" adds D2a
+shared screen/world hierarchy and chart registration, D2b recursive
+endpoint residual acquisition, D2c finite-aperture bokeh, D3 optical
+resident delta patches, D4 Vulkan and D5 wave/edge and material
+extensions. Bokeh and edge diffraction are planned, not command-line
+features of the current example. Do not imply they were rendered.
+Focus/aperture edits must share physical state when valid, but
+invalidate observer receipts and reopen complete affected support;
+native dense PPM and actual resident sparse patches are separate
+presentation costs. Record equivalent physical fidelity and coverage
+before reporting acquisition or speed improvements.
