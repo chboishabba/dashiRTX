@@ -445,3 +445,218 @@ mod detector_tests{
         assert_eq!(replay.as_slice(),cold.masses());
     }
 }
+
+
+/// Physical geometric-optics producer on a periodic piecewise-planar
+/// height strip, vertical incident rays, a single lossless interface
+/// from lower to higher index, and horizontal absorbing detector.
+/// Classical Snell/Fresnel laws (Born & Wolf, Principles of Optics).
+/// No diffraction, multiple reflection, coherent field or curved
+/// surface approximation claim. Source: one unit incident per facet.
+const SNELL_Q:u128=1<<20;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct SnellFacet{
+    nominal:[i128;2], error:i128, transmission:[u128;2],
+}
+fn sqrt_bracket(n:u128)->[u128;2]{
+    // All callers use n < 2^120. No floating-point square root.
+    let (mut l,mut h)=(0u128,1u128<<60);
+    while l<h{
+        let m=l+(h-l+1)/2;
+        if m*m<=n{l=m}else{h=m-1}
+    }
+    [l,l+if l*l==n{0}else{1}]
+}
+fn ceil_div(n:i128,d:i128)->i128{
+    n.div_euclid(d)+if n.rem_euclid(d)==0{0}else{1}
+}
+fn reflect_bounds(n:[i128;2],d:[i128;2])->[u128;2]{
+    let lower=if n[0]<=0&&n[1]>=0{0}else{n[0].unsigned_abs().min(n[1].unsigned_abs())};
+    let upper=n[0].unsigned_abs().max(n[1].unsigned_abs());
+    let lo=lower*SNELL_Q/d[1] as u128;
+    let x=upper*SNELL_Q;let y=d[0] as u128;
+    let hi=(x/y+if x%y==0{0}else{1}).min(SNELL_Q);
+    [lo*lo/SNELL_Q,(hi*hi+SNELL_Q-1)/SNELL_Q]
+}
+impl SnellFacet{
+    /// a/b = incident/transmitted index; dx, depth and height share
+    /// integer length units. |height|<=dx/4 ensures |slope|<=1/2.
+    /// The periodic surface is globally Lipschitz <=1/2, and the
+    /// refracted horizontal/downward slope is <=|surface slope|.
+    /// Hence a transmitted ray cannot intersect the surface again.
+    pub fn new(j:usize,dx:i64,depth:i64,h:[i64;2],a:i64,b:i64)->R<Self>{
+        if j>1_000_000||!(1..=1_000_000).contains(&dx)||
+            !(1..=1_000_000).contains(&depth)||a<=0||a>=b||b>16||
+            h.iter().any(|v|v.unsigned_abs()>dx as u64/4||v.unsigned_abs()>depth as u64/10){
+            return Err("Snell surface regime")
+        }
+        let (d,a,b)=(i128::from(dx),i128::from(a),i128::from(b));
+        let dh=i128::from(h[1])-i128::from(h[0]);
+        let q=SNELL_Q as i128;
+        // R=sqrt(b² dx²+(b²-a²) dh²). The horizontal/downward
+        // slope is dh*(R-a*dx)/(dx*R+a*dh²).
+        let rad=(b*b*d*d+(b*b-a*a)*dh*dh) as u128;
+        let [rl,rh]=sqrt_bracket(rad*SNELL_Q*SNELL_Q).map(|x|x as i128);
+        let ratio=|r:i128,z:i64|{
+            (i128::from(depth+z)*dh*(r-a*d*q),d*r+a*dh*dh*q)
+        };
+        let mut nominal=[0;2];let mut error=0;
+        for k in 0..2{
+            let x=(j+k) as i128*d;
+            let (n0,d0)=ratio(rl,h[k]);let(n1,d1)=ratio(rh,h[k]);
+            let lo=x+n0.div_euclid(d0).min(n1.div_euclid(d1));
+            let hi=x+ceil_div(n0,d0).max(ceil_div(n1,d1));
+            nominal[k]=lo;error=error.max(hi-lo);
+        }
+        // Lossless unpolarized Fresnel power T=1-(Rs+Rp)/2.
+        let s=reflect_bounds([a*d*q-rh,a*d*q-rl],[a*d*q+rl,a*d*q+rh]);
+        let p=reflect_bounds([b*b*d*q-a*rh,b*b*d*q-a*rl],
+            [b*b*d*q+a*rl,b*b*d*q+a*rh]);
+        let transmission=[SNELL_Q-((s[1]+p[1]+1)/2),SNELL_Q-(s[0]+p[0])/2];
+        Ok(Self{nominal,error,transmission})
+    }
+    pub fn endpoints(&self)->([i128;2],i128){(self.nominal,self.error)}
+    pub fn transmission(&self)->[u128;2]{self.transmission}
+    /// Use the same eroded/dilated bin pullback as FoldChart.
+    /// Output denominator Q²; both geometric and Fresnel error retained.
+    pub fn mass(&self,l:i128,h:i128)->R<[u128;2]>{
+        HeightRayChart::validate_bin(l,h,SNELL_Q as u64)?;
+        let [a,b]=self.nominal;let e=self.error;
+        let lo=if l+e>=h-e{0}else{
+            HeightRayChart::segment(a,b,l+e,h-e,SNELL_Q as u64)[0]};
+        let hi=HeightRayChart::segment(a,b,l-e,h+e,SNELL_Q as u64)[1];
+        Ok([lo*self.transmission[0],hi*self.transmission[1]])
+    }
+    fn support(&self,edges:&[i128])->(usize,usize){
+        let lo=self.nominal[0].min(self.nominal[1])-self.error;
+        let hi=self.nominal[0].max(self.nominal[1])+self.error;
+        (edges.partition_point(|&v|v<=lo).saturating_sub(1),
+         edges.partition_point(|&v|v<=hi).min(edges.len()-1))
+    }
+}
+/// The actual surface producer owns one periodic physical state and
+/// detector, reusing the existing segment pullback and endpoint
+/// replacement semantics. No external dirty mask or stale source.
+#[derive(Debug)]
+pub struct WaterDetector{
+    surface:crate::coarse_flow::LinearSurface,dx:i64,a:i64,b:i64,
+    facets:Vec<SnellFacet>,edges:Vec<i128>,masses:Vec<[u128;2]>,
+    owner:u64,generation:u64,
+}
+#[derive(Debug,PartialEq,Eq)]
+pub struct WaterPatch{
+    pub owner:u64,pub parent:u64,pub generation:u64,
+    pub changes:Vec<(usize,[u128;2])>,
+    pub physical_samples:usize,pub changed_heights:usize,pub facets:usize,
+    pub incidences:usize,pub touched_bins:usize,
+}
+impl WaterDetector{
+    pub const MASS_DENOMINATOR:u128=SNELL_Q*SNELL_Q;
+    pub fn new(surface:crate::coarse_flow::LinearSurface,dx:i64,a:i64,b:i64,
+        edges:Vec<i128>,budget:usize)->R<(Self,usize)>{
+        if edges.len()<2||edges.len()>1_000_001||
+            edges.windows(2).any(|p|HeightRayChart::validate_bin(p[0],p[1],SNELL_Q as u64).is_err()){
+            return Err("water detector partition")
+        }
+        let n=surface.len();
+        if n>budget{return Err("water facet budget")}
+        let mut facets=Vec::with_capacity(n);
+        for j in 0..n{
+            facets.push(SnellFacet::new(j,dx,surface.depth(),
+                [surface.height(j).unwrap(),surface.height((j+1)%n).unwrap()],a,b)?);
+        }
+        let mut work=0usize;
+        for f in &facets{
+            let (l,h)=f.support(&edges);
+            work=work.checked_add(h.saturating_sub(l)).ok_or("water incidence range")?;
+        }
+        if work>budget{return Err("water cold incidence budget")}
+        let mut masses=vec![[0u128;2];edges.len()-1];
+        for f in &facets{
+            let (l,h)=f.support(&edges);
+            for j in l..h{let v=f.mass(edges[j],edges[j+1])?;
+                for k in 0..2{masses[j][k]+=v[k];}}
+        }
+        let owner=crate::NEXT_OWNER.fetch_update(std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,|x|x.checked_add(1)).map_err(|_|"water owner range")?;
+        Ok((Self{surface,dx,a,b,facets,edges,masses,owner,generation:0},work))
+    }
+    pub fn masses(&self)->&[[u128;2]]{&self.masses}
+    pub fn surface(&self)->&crate::coarse_flow::LinearSurface{&self.surface}
+    pub fn generation(&self)->u64{self.generation}
+    /// Atomic batch across physical time, all changed facets and all
+    /// affected bins. Budget bounds facet and incidence materialization,
+    /// not the initial dense physical sample scan. No stale revisions.
+    pub fn step(&mut self,steps:usize,budget:usize)->R<WaterPatch>{
+        use std::collections::{BTreeMap,BTreeSet};
+        let parent=self.generation;
+        let generation=parent.checked_add(1).ok_or("water generation")?;
+        let n=self.surface.len();
+        let edits:BTreeMap<_,_>=self.surface.preview(steps).into_iter().collect();
+        let mut dirty=BTreeSet::new();
+        for &j in edits.keys(){dirty.insert(j);dirty.insert((j+n-1)%n);}
+        if dirty.len()>budget{return Err("water facet budget")}
+        let mut next=Vec::with_capacity(dirty.len());let mut work=0usize;
+        let height=|j:usize|edits.get(&j).copied().unwrap_or_else(||self.surface.height(j).unwrap());
+        for j in dirty{
+            let f=SnellFacet::new(j,self.dx,self.surface.depth(),[height(j),height((j+1)%n)],self.a,self.b)?;
+            for g in [self.facets[j],f]{
+                let (l,h)=g.support(&self.edges);
+                work=work.checked_add(h.saturating_sub(l)).ok_or("water incidence range")?;
+            }
+            if work>budget{return Err("water incidence budget")}
+            next.push((j,f));
+        }
+        // Signed endpoint replacement using per-bin old/new contributions.
+        let mut totals:BTreeMap<usize,[[u128;2];2]>=BTreeMap::new();
+        for &(j,f) in &next{
+            for (side,g) in [self.facets[j],f].into_iter().enumerate(){
+                let (l,h)=g.support(&self.edges);
+                for i in l..h{
+                    let v=g.mass(self.edges[i],self.edges[i+1])?;
+                    let e=totals.entry(i).or_default();
+                    for k in 0..2{e[side][k]+=v[k];}
+                }
+            }
+        }
+        let touched_bins=totals.len();let mut changes=Vec::new();
+        for (i,[old,new]) in totals{
+            let mut v=[0;2];
+            for k in 0..2{v[k]=self.masses[i][k].checked_sub(old[k])
+                .and_then(|x|x.checked_add(new[k])).ok_or("water endpoint replacement")?;}
+            if v[0]>v[1]{return Err("water enclosure")}
+            if v!=self.masses[i]{changes.push((i,v));}
+        }
+        let facets=next.len();
+        for (j,f) in next{self.facets[j]=f;}
+        for &(i,v) in &changes{self.masses[i]=v;}
+        self.surface.advance(steps);self.generation=generation;
+        Ok(WaterPatch{owner:self.owner,parent,generation,changes,physical_samples:n,
+            changed_heights:edits.len(),facets,incidences:work,touched_bins})
+    }
+    pub fn owner(&self)->u64{self.owner}
+}
+#[cfg(test)]
+mod physical_water_tests{
+    use super::*;
+    use crate::coarse_flow::LinearSurface;
+    #[test]fn flat_interface_and_atomic_replay(){
+        let f=SnellFacet::new(0,100,1000,[0,0],3,4).unwrap();
+        assert_eq!(f.endpoints(),([0,100],0));
+        let [lo,hi]=f.transmission();
+        assert!(lo*49<=48*SNELL_Q&&48*SNELL_Q<=hi*49);
+        let s=LinearSurface::new(vec![20,0,0,0,0,0],vec![0,0,0,-20,0,0],1000).unwrap();
+        let edges=(-10..=70).map(|j|j*10).collect::<Vec<i128>>();
+        let (mut d,_)=WaterDetector::new(s.clone(),100,3,4,edges.clone(),10000).unwrap();
+        let before=d.masses().to_vec();let inv=s.invariants();
+        assert!(d.step(1,0).is_err());
+        assert_eq!(d.generation(),0);assert_eq!(d.masses(),before.as_slice());
+        let patch=d.step(1,10000).unwrap();
+        let mut shifted=s;shifted.advance(1);
+        let (cold,_)=WaterDetector::new(shifted,100,3,4,edges,10000).unwrap();
+        assert_eq!(d.masses(),cold.masses());
+        let mut replay=before;
+        for (j,v) in patch.changes{replay[j]=v;}
+        assert_eq!(replay.as_slice(),cold.masses());assert_eq!(d.surface().invariants(),inv);
+    }
+}
